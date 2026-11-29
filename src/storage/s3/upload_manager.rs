@@ -203,6 +203,23 @@ impl UploadPartTasks {
         None
     }
 
+    /// Waits until a part task fails and returns its error. Never returns when no
+    /// task fails, so it is meant to be raced against another future.
+    ///
+    /// Cancel-safe: a task that finishes is only taken out of the set when its
+    /// result is consumed here.
+    async fn wait_for_failure(&mut self) -> anyhow::Error {
+        while let Some(join_result) = self.join_handles.next().await {
+            match join_result {
+                Err(join_error) => return anyhow!(join_error),
+                Ok(Err(task_error)) => return task_error,
+                Ok(Ok(())) => {}
+            }
+        }
+
+        std::future::pending().await
+    }
+
     // Waits until the aborted tasks have actually stopped, so that the caller can abort the
     // multipart upload without a part of this attempt still being in flight.
     async fn abort_and_wait(&mut self) {
@@ -1631,20 +1648,27 @@ impl UploadManager {
                 if self.cancellation_token.is_cancelled() {
                     return Err(anyhow!(S3syncError::Cancelled));
                 }
-                // Do not read more of the stream for an upload that has already failed.
-                if let Some(e) = upload_part_tasks.take_failure() {
-                    return Err(stream_part_task_error(e));
-                }
 
                 // Read up to config_chunksize bytes for this part.
+                //
+                // Do not read more of the stream for an upload that has already failed,
+                // and do not keep waiting for it either: a read of stdin whose producer
+                // has stalled would otherwise hide the failure of a part until the
+                // producer writes again or exits.
                 let mut buffer = vec![0u8; config_chunksize];
-                let read_result = read_exact_or_eof(
-                    &mut reader,
-                    &mut buffer,
-                    self.source.get_rate_limit_bandwidth().as_deref(),
-                    &self.cancellation_token,
-                )
-                .await;
+                let rate_limit_bandwidth = self.source.get_rate_limit_bandwidth();
+                let read_result = tokio::select! {
+                    biased;
+                    e = upload_part_tasks.wait_for_failure() => {
+                        return Err(stream_part_task_error(e));
+                    }
+                    result = read_exact_or_eof(
+                        &mut reader,
+                        &mut buffer,
+                        rate_limit_bandwidth.as_deref(),
+                        &self.cancellation_token,
+                    ) => result,
+                };
                 if read_result.is_err() && self.cancellation_token.is_cancelled() {
                     return Err(anyhow!(S3syncError::Cancelled));
                 }
@@ -6468,6 +6492,70 @@ mod upload_error_path_tests {
         assert!(
             sent < MAX_PARTS_AFTER_FAILURE,
             "{sent} parts were sent although the first one failed"
+        );
+    }
+
+    /// Reader that supplies its data and then stays pending, like stdin whose
+    /// producer has stalled with the pipe still open.
+    struct PendingAfterData {
+        inner: std::io::Cursor<Vec<u8>>,
+    }
+
+    impl tokio::io::AsyncRead for PendingAfterData {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if self.inner.position() as usize >= self.inner.get_ref().len() {
+                return std::task::Poll::Pending;
+            }
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    // The failure of a part must end the upload even when the next read of
+    // the stream never returns.
+    #[tokio::test]
+    async fn upload_stream_fails_when_a_part_fails_while_the_next_read_is_pending() {
+        let stub = MultipartStub {
+            part_status: 500,
+            ..MultipartStub::default()
+        };
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut t = manager_with_full(
+            stub_endpoint_config(&addr),
+            None,
+            None,
+            None,
+            create_pipeline_cancellation_token(),
+            Box::new(NullSource),
+        )
+        .await;
+
+        // One full 4-byte part, then nothing more and no EOF.
+        let reader = Box::new(PendingAfterData {
+            inner: std::io::Cursor::new(b"aaaa".to_vec()),
+        });
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            t.manager.upload_stream("target-bucket", "key", reader),
+        )
+        .await
+        .expect("the upload must not wait for the stream after a part has failed")
+        .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("upload_part() failed"),
+            "unexpected error: {err:#}"
+        );
+        let requests = requests.lock().unwrap().clone();
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with("DELETE ")),
+            "the multipart upload must be aborted: {requests:?}"
         );
     }
 
