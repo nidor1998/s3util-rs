@@ -7,7 +7,11 @@ const INVALID_SCHEME: &str = "scheme must be s3:// .";
 const INVALID_PATH: &str = "path must be a valid URL or a local path.";
 const NO_BUCKET_NAME_SPECIFIED: &str = "bucket name must be specified.";
 const NO_PATH_SPECIFIED: &str = "path must be specified.";
-const MULTI_REGION_ARN_REGEX: &str = r"^s3://arn:aws:s3::?.+:accesspoint/.+";
+// An access point ARN used as the bucket: capture 1 is the ARN, capture 2 the key.
+// Covers every partition (`aws`, `aws-cn`, `aws-us-gov`, ...), multi-region
+// access points (empty region) and S3 on Outposts, whose ARN carries
+// `outpost/<outpost-id>/` before `accesspoint/<name>`.
+const MULTI_REGION_ARN_REGEX: &str = r"(?s)^s3://(arn:aws[a-z-]*:s3:[^/]*:accesspoint/[^/]+|arn:aws[a-z-]*:s3-outposts:[^/]*:outpost/[^/]+/accesspoint/[^/]+)(?:/(.*))?$";
 
 const STDIO_PATH: &str = "-";
 
@@ -117,28 +121,18 @@ pub fn parse_storage_path(path: &str) -> StoragePath {
 }
 
 fn extract_multi_region_arn(path: &str) -> String {
-    let mut iter = path.match_indices('/');
-    let third_slash = iter.nth(3);
-    match third_slash {
-        Some((idx, _)) => {
-            let arn = &path[..=idx].to_string();
-            arn.replace("s3://", "")
-                .to_string()
-                .strip_suffix('/')
-                .map_or(arn.to_string(), |s| s.to_string())
-                .to_string()
-        }
-        None => path.replace("s3://", "").to_string(),
+    match Regex::new(MULTI_REGION_ARN_REGEX).unwrap().captures(path) {
+        Some(captures) => captures[1].to_string(),
+        None => path.strip_prefix("s3://").unwrap_or(path).to_string(),
     }
 }
 
 fn extract_prefix(path: &str) -> String {
-    // skipcq: RS-W1201
-    path.char_indices()
-        .filter(|&(_, c)| c == '/')
-        .nth(3)
-        .map(|(i, _)| &path[i + 1..])
-        .map_or("", |s| s)
+    Regex::new(MULTI_REGION_ARN_REGEX)
+        .unwrap()
+        .captures(path)
+        .and_then(|captures| captures.get(2))
+        .map_or("", |key| key.as_str())
         .to_string()
 }
 
@@ -530,18 +524,17 @@ mod tests {
     }
 
     #[test]
-    fn extract_prefix_returns_segment_after_fourth_slash() {
-        // extract_prefix is only called from the multi-region-ARN branch of
-        // parse_storage_path. The function takes the 4th '/' (nth(3)) and
-        // returns everything after it. For ARN-style input
-        // `s3://arn:.../accesspoint/<ap-name>/<key>`, that lands on the key.
+    fn extract_prefix_returns_key_after_access_point_name() {
+        // extract_prefix is only called from the access-point-ARN branch of
+        // parse_storage_path. For ARN-style input
+        // `s3://arn:.../accesspoint/<ap-name>/<key>` it returns the key.
         let path = "s3://arn:aws:s3::123456789012:accesspoint/my-ap/some/key";
         assert_eq!(extract_prefix(path), "some/key");
     }
 
     #[test]
-    fn extract_prefix_returns_empty_when_fewer_than_four_slashes() {
-        // No 4th slash → empty prefix.
+    fn extract_prefix_returns_empty_without_a_key() {
+        // Not an access point ARN, or an ARN with no key → empty prefix.
         assert_eq!(extract_prefix("s3://bucket"), "");
         assert_eq!(extract_prefix("s3://bucket/"), "");
         assert_eq!(extract_prefix("s3://arn:aws:s3::123:accesspoint/ap"), "");
@@ -585,5 +578,77 @@ mod tests {
             }
             _ => panic!("expected multi-region ARN to parse as S3"),
         }
+    }
+
+    #[test]
+    fn parse_storage_path_accepts_access_point_arn_in_other_partitions() {
+        // Table of (path, bucket, prefix): the bucket is the ARN the SDK needs,
+        // the prefix is the key. A hard-coded `arn:aws:` rejected every
+        // partition but the commercial one.
+        let cases = [
+            (
+                "s3://arn:aws-us-gov:s3:us-gov-west-1:123456789012:accesspoint/my-ap/dir/key",
+                "arn:aws-us-gov:s3:us-gov-west-1:123456789012:accesspoint/my-ap",
+                "dir/key",
+            ),
+            (
+                "s3://arn:aws-cn:s3:cn-north-1:123456789012:accesspoint/my-ap/key",
+                "arn:aws-cn:s3:cn-north-1:123456789012:accesspoint/my-ap",
+                "key",
+            ),
+            (
+                "s3://arn:aws-iso-b:s3:us-isob-east-1:123456789012:accesspoint/my-ap",
+                "arn:aws-iso-b:s3:us-isob-east-1:123456789012:accesspoint/my-ap",
+                "",
+            ),
+        ];
+
+        for (path, expected_bucket, expected_prefix) in cases {
+            assert_eq!(check_storage_path(path).unwrap(), path);
+            match parse_storage_path(path) {
+                StoragePath::S3 { bucket, prefix } => {
+                    assert_eq!(bucket, expected_bucket, "{path}");
+                    assert_eq!(prefix, expected_prefix, "{path}");
+                }
+                _ => panic!("expected {path} to parse as S3"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_storage_path_accepts_outposts_access_point_arn() {
+        // An Outposts access point ARN has two more path segments
+        // (`outpost/<id>/`) before `accesspoint/<name>`.
+        let cases = [
+            (
+                "s3://arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904/accesspoint/my-ap/dir/key",
+                "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904/accesspoint/my-ap",
+                "dir/key",
+            ),
+            (
+                "s3://arn:aws-us-gov:s3-outposts:us-gov-west-1:123456789012:outpost/op-01ac5d28a6a232904/accesspoint/my-ap",
+                "arn:aws-us-gov:s3-outposts:us-gov-west-1:123456789012:outpost/op-01ac5d28a6a232904/accesspoint/my-ap",
+                "",
+            ),
+        ];
+
+        for (path, expected_bucket, expected_prefix) in cases {
+            assert_eq!(check_storage_path(path).unwrap(), path);
+            match parse_storage_path(path) {
+                StoragePath::S3 { bucket, prefix } => {
+                    assert_eq!(bucket, expected_bucket, "{path}");
+                    assert_eq!(prefix, expected_prefix, "{path}");
+                }
+                _ => panic!("expected {path} to parse as S3"),
+            }
+        }
+    }
+
+    #[test]
+    fn check_storage_path_rejects_arn_of_another_service() {
+        assert!(
+            check_storage_path("s3://arn:aws:ec2:us-east-1:123456789012:accesspoint/ap/key")
+                .is_err()
+        );
     }
 }

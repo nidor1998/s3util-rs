@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use crate::storage::checksum::AdditionalChecksum;
+use crate::storage::part_reader::read_part_in_pieces;
 use crate::types::error::S3syncError;
 use crate::types::token::PipelineCancellationToken;
 use anyhow::{Result, anyhow};
 use aws_sdk_s3::types::ChecksumAlgorithm;
 use tokio::fs::File;
-use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 use tracing::debug;
 
@@ -49,6 +49,7 @@ pub async fn generate_checksum_from_path(
         parts_count > 1 || (parts_count == 1 && multipart_threshold as i64 <= object_parts[0]);
     let mut read_bytes: usize = 0;
     let mut last_hash = "".to_string();
+    let mut buffer = Vec::new();
     for chunksize in object_parts {
         // `object_parts` comes from the source's own object-attributes response,
         // so a hostile or non-compliant endpoint controls these sizes. A
@@ -61,9 +62,10 @@ pub async fn generate_checksum_from_path(
         if chunksize < 0 || chunksize as u64 > remaining_bytes {
             return Ok(UNKNOWN_CHECKSUM_VALUE.to_string());
         }
-        let mut buffer = Vec::<u8>::with_capacity(chunksize as usize);
-        buffer.resize_with(chunksize as usize, Default::default);
-        let read_result = file.read_exact(buffer.as_mut_slice()).await;
+        let read_result = read_part_in_pieces(&mut file, chunksize as u64, &mut buffer, |piece| {
+            checksum.update(piece)
+        })
+        .await;
         if let Err(e) = read_result {
             return if e.kind() != std::io::ErrorKind::UnexpectedEof {
                 Err(anyhow!("Failed to read: {:?}", e))
@@ -71,7 +73,7 @@ pub async fn generate_checksum_from_path(
                 Ok(UNKNOWN_CHECKSUM_VALUE.to_string())
             };
         }
-        read_bytes += read_result?;
+        read_bytes += chunksize as usize;
 
         if cancellation_token.is_cancelled() {
             debug!(
@@ -81,7 +83,6 @@ pub async fn generate_checksum_from_path(
             return Err(anyhow!(S3syncError::Cancelled));
         }
 
-        checksum.update(buffer.as_slice());
         last_hash = checksum.finalize()
     }
 
@@ -136,6 +137,7 @@ pub async fn generate_checksum_from_path_for_check(
     let mut checksum = AdditionalChecksum::new(checksum_algorithm, full_object_checksum);
     let mut read_bytes: usize = 0;
     let mut last_hash = "".to_string();
+    let mut buffer = Vec::new();
     for chunksize in object_parts {
         // `object_parts` comes from the source's own object-attributes response,
         // so a hostile or non-compliant endpoint controls these sizes. A
@@ -148,19 +150,18 @@ pub async fn generate_checksum_from_path_for_check(
         if chunksize < 0 || chunksize as u64 > remaining_bytes {
             return Ok(UNKNOWN_CHECKSUM_VALUE.to_string());
         }
-        let mut buffer = Vec::<u8>::with_capacity(chunksize as usize);
-        buffer.resize_with(chunksize as usize, Default::default);
-        let read_result = file.read_exact(buffer.as_mut_slice()).await;
-        if read_result.is_err() {
-            if let Err(e) = read_result {
-                if e.kind() != std::io::ErrorKind::UnexpectedEof {
-                    return Err(anyhow!("Failed to read: {:?}", e));
-                } else {
-                    return Ok(UNKNOWN_CHECKSUM_VALUE.to_string());
-                }
+        let read_result = read_part_in_pieces(&mut file, chunksize as u64, &mut buffer, |piece| {
+            checksum.update(piece)
+        })
+        .await;
+        if let Err(e) = read_result {
+            if e.kind() != std::io::ErrorKind::UnexpectedEof {
+                return Err(anyhow!("Failed to read: {:?}", e));
+            } else {
+                return Ok(UNKNOWN_CHECKSUM_VALUE.to_string());
             }
         }
-        read_bytes += read_result?;
+        read_bytes += chunksize as usize;
 
         if cancellation_token.is_cancelled() {
             debug!(
@@ -170,7 +171,6 @@ pub async fn generate_checksum_from_path_for_check(
             return Err(anyhow!(S3syncError::Cancelled));
         }
 
-        checksum.update(buffer.as_slice());
         last_hash = checksum.finalize()
     }
 
@@ -216,10 +216,12 @@ pub async fn generate_checksum_from_path_with_chunksize(
 
     let mut checksum = AdditionalChecksum::new(checksum_algorithm, full_object_checksum);
 
+    let mut buffer = Vec::new();
     if remaining_bytes < multipart_threshold as u64 {
-        let mut buffer = vec![0u8; remaining_bytes as usize];
-        file.read_exact(buffer.as_mut_slice()).await?;
-        checksum.update(buffer.as_slice());
+        read_part_in_pieces(&mut file, remaining_bytes, &mut buffer, |piece| {
+            checksum.update(piece)
+        })
+        .await?;
 
         let final_checksum = Ok(checksum.finalize());
         debug!(
@@ -237,10 +239,10 @@ pub async fn generate_checksum_from_path_with_chunksize(
             multipart_chunksize
         };
 
-        let mut buffer = Vec::<u8>::with_capacity(real_chunksize);
-        buffer.resize_with(real_chunksize, Default::default);
-        file.read_exact(buffer.as_mut_slice()).await?;
-        checksum.update(buffer.as_slice());
+        read_part_in_pieces(&mut file, real_chunksize as u64, &mut buffer, |piece| {
+            checksum.update(piece)
+        })
+        .await?;
         // A full object checksum covers the whole object, so the file must not
         // be split into parts. Hash algorithms (SHA, MD5, XXHASH) ignore the
         // full object flag and would otherwise produce a composite "xxx-N"

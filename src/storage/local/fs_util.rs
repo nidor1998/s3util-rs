@@ -99,8 +99,7 @@ pub async fn create_temp_file_from_key(path: &Path, key: &str) -> Result<NamedTe
     require_directory_for_key(path.to_path_buf(), key).await?;
 
     let temp_directory_path = key_to_directory_without_filename(path.to_path_buf(), key);
-    let file =
-        NamedTempFile::new_in(temp_directory_path).context("NamedTempFile::new_in failed.")?;
+    let file = new_temp_file_in(&temp_directory_path).context("NamedTempFile::new_in failed.")?;
     Ok(file)
 }
 
@@ -109,8 +108,45 @@ pub async fn create_temp_file_for_key(key: &str) -> Result<NamedTempFile> {
 
     let path = PathBuf::from(key);
     let parent = parent_or_current_dir(&path);
-    let file = NamedTempFile::new_in(parent).context("NamedTempFile::new_in failed.")?;
+    let file = new_temp_file_in(parent).context("NamedTempFile::new_in failed.")?;
     Ok(file)
+}
+
+/// Creates the temp file a download is written to before it is renamed into place.
+///
+/// `NamedTempFile::new_in` creates the file as 0600 on Unix, and a rename keeps
+/// that mode, so every downloaded file would end up readable by its owner
+/// only. The file is created like an ordinary new file instead (0666, reduced
+/// by the umask).
+pub fn new_temp_file_in(directory: &Path) -> std::io::Result<NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    builder.tempfile_in(directory)
+}
+
+/// Renames a finished temp file to `path`.
+///
+/// When `path` is an existing file, the new content takes over its permission
+/// bits, as it would if the file had been overwritten in place.
+pub fn persist_temp_file(temp_file: NamedTempFile, path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            if metadata.is_file() {
+                let mode = metadata.permissions().mode() & 0o7777;
+                std::fs::set_permissions(temp_file.path(), std::fs::Permissions::from_mode(mode))
+                    .context("failed to carry over the permissions of the existing file.")?;
+            }
+        }
+    }
+
+    temp_file.persist(path)?;
+    Ok(())
 }
 
 pub async fn require_parent_directory(key: &str) -> Result<()> {
@@ -1069,5 +1105,54 @@ mod tests {
                     .unwrap(),
             )
             .try_init();
+    }
+
+    /// The mode a newly created ordinary file gets under the current umask.
+    #[cfg(unix)]
+    fn mode_of_new_plain_file(dir: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        let probe = dir.join("umask_probe");
+        std::fs::File::create(&probe).unwrap();
+        std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persisted_new_file_gets_the_mode_of_an_ordinary_new_file() {
+        use std::os::unix::fs::PermissionsExt;
+        // A download is an ordinary file: its mode follows the umask, like a
+        // file written by `aws s3 cp`, instead of the 0600 of a temp file.
+        let dir = tempfile::tempdir().unwrap();
+        let expected_mode = mode_of_new_plain_file(dir.path());
+        let target = dir.path().join("downloaded.dat");
+
+        let temp_file = create_temp_file_for_key(target.to_str().unwrap())
+            .await
+            .unwrap();
+        persist_temp_file(temp_file, &target).unwrap();
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, expected_mode, "{mode:o} != {expected_mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persisting_over_an_existing_file_keeps_its_mode() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("existing.dat");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let mut temp_file = create_temp_file_for_key(target.to_str().unwrap())
+            .await
+            .unwrap();
+        temp_file.write_all(b"new").unwrap();
+        persist_temp_file(temp_file, &target).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o640, "{mode:o}");
     }
 }

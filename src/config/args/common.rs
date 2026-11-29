@@ -1095,17 +1095,24 @@ pub(crate) fn build_config_from_common(
     let source_str = source.as_deref().unwrap_or("");
     let target_str = target.as_deref().unwrap_or("");
 
+    let mut express_onezone_source = false;
     if let StoragePath::S3 { bucket, .. } = storage_path::parse_storage_path(source_str) {
         if super::is_express_onezone_storage(&bucket)
             && !common.disable_express_one_zone_additional_checksum
         {
             checksum_mode = Some(ChecksumMode::Enabled);
+            express_onezone_source = true;
         }
     }
 
     let mut request_checksum_calculation = RequestChecksumCalculation::WhenRequired;
     if let StoragePath::S3 { bucket, .. } = storage_path::parse_storage_path(target_str) {
-        if super::is_express_onezone_storage(&bucket)
+        // An Express One Zone object has no ETag that can be verified, so a copy
+        // from or to a directory bucket is verified with CRC64NVME, the checksum
+        // such a bucket stores by default. Without an algorithm a copy from a
+        // directory bucket to a general purpose bucket would not be verified at
+        // all, and would end with a warning every time.
+        if (super::is_express_onezone_storage(&bucket) || express_onezone_source)
             && additional_checksum_algorithm.is_none()
             && !common.disable_express_one_zone_additional_checksum
         {

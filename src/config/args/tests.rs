@@ -2138,4 +2138,69 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    // An Express One Zone source has no usable ETag, so the copy can only be
+    // verified by an additional checksum. Towards a general purpose bucket no
+    // algorithm used to be chosen: nothing was verified, every copy ended with
+    // a warning (exit 3) and `mv` kept the source.
+    #[test]
+    fn express_onezone_source_to_general_purpose_bucket_verifies_with_crc64nvme() {
+        let config =
+            build_config_from_args(args_with("s3://src--usw2-az1--x-s3/k", "s3://dst/k")).unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert!(config.full_object_checksum);
+        assert_eq!(
+            config.additional_checksum_mode,
+            Some(aws_sdk_s3::types::ChecksumMode::Enabled)
+        );
+    }
+
+    #[test]
+    fn express_onezone_source_keeps_a_configured_checksum_algorithm() {
+        let config = build_config_from_args(args_with_extra(
+            "s3://src--usw2-az1--x-s3/k",
+            "s3://dst/k",
+            &["--additional-checksum-algorithm", "SHA256"],
+        ))
+        .unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Sha256)
+        );
+        assert!(!config.full_object_checksum);
+    }
+
+    #[test]
+    fn express_onezone_source_checksum_default_can_be_disabled() {
+        let config = build_config_from_args(args_with_extra(
+            "s3://src--usw2-az1--x-s3/k",
+            "s3://dst/k",
+            &["--disable-express-one-zone-additional-checksum"],
+        ))
+        .unwrap();
+
+        assert_eq!(config.additional_checksum_algorithm, None);
+        assert_eq!(config.additional_checksum_mode, None);
+    }
+
+    #[test]
+    fn express_onezone_source_to_local_does_not_choose_an_upload_algorithm() {
+        let config =
+            build_config_from_args(args_with("s3://src--usw2-az1--x-s3/k", "/tmp/target")).unwrap();
+
+        assert_eq!(config.additional_checksum_algorithm, None);
+    }
+
+    #[test]
+    fn general_purpose_buckets_do_not_get_a_default_checksum_algorithm() {
+        let config = build_config_from_args(args_with("s3://src/k", "s3://dst/k")).unwrap();
+
+        assert_eq!(config.additional_checksum_algorithm, None);
+        assert!(!config.full_object_checksum);
+    }
 }

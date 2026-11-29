@@ -17,6 +17,7 @@ use aws_sdk_s3::types::{
 };
 use aws_smithy_types_convert::date_time::DateTimeExt;
 use base64::{Engine as _, engine::general_purpose};
+use futures::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
 use leaky_bucket::RateLimiter;
 use std::collections::HashMap;
@@ -184,6 +185,24 @@ impl UploadPartTasks {
         Ok(())
     }
 
+    /// Returns the error of a part task that has already failed, without waiting
+    /// for the tasks still running.
+    ///
+    /// The loop that spawns the parts calls this before each new part: a failed
+    /// part fails the whole upload, so reading and sending the remaining parts
+    /// (possibly the rest of a huge object, or of stdin) would only delay the error.
+    fn take_failure(&mut self) -> Option<anyhow::Error> {
+        while let Some(Some(join_result)) = self.join_handles.next().now_or_never() {
+            match join_result {
+                Err(join_error) => return Some(anyhow!(join_error)),
+                Ok(Err(task_error)) => return Some(task_error),
+                Ok(Ok(())) => {}
+            }
+        }
+
+        None
+    }
+
     // Waits until the aborted tasks have actually stopped, so that the caller can abort the
     // multipart upload without a part of this attempt still being in flight.
     async fn abort_and_wait(&mut self) {
@@ -299,6 +318,41 @@ where
             error
         }
     })
+}
+
+/// S3 rejects a part number above this, so an upload that needs more parts
+/// can never be completed.
+const MAX_PARTS_COUNT: i32 = 10_000;
+
+fn stream_part_task_error(e: anyhow::Error) -> anyhow::Error {
+    if e.is::<task::JoinError>() {
+        e.context("upload_parts_stream join failed")
+    } else {
+        e.context("upload_parts_stream task failed")
+    }
+}
+
+/// Fails when `source_total_size` cannot be uploaded in [`MAX_PARTS_COUNT`]
+/// parts of `multipart_chunksize` bytes.
+///
+/// Without this check the upload would run until S3 rejects part 10,001 —
+/// after 10,000 parts have been sent.
+fn check_parts_count(source_total_size: u64, multipart_chunksize: u64) -> Result<()> {
+    const MIB: u64 = 1024 * 1024;
+
+    let parts_count = source_total_size.div_ceil(multipart_chunksize);
+    if parts_count <= MAX_PARTS_COUNT as u64 {
+        return Ok(());
+    }
+
+    let required_chunksize_mib = source_total_size
+        .div_ceil(MAX_PARTS_COUNT as u64)
+        .div_ceil(MIB);
+    Err(anyhow!(
+        "the object of {source_total_size} bytes needs {parts_count} parts of {multipart_chunksize} bytes, \
+         but S3 allows at most {MAX_PARTS_COUNT} parts for one upload. \
+         Use --multipart-chunksize {required_chunksize_mib}MiB or larger."
+    ))
 }
 
 fn cancelled_read_error() -> std::io::Error {
@@ -546,10 +600,18 @@ impl UploadManager {
             return Ok(put_object_output);
         }
 
-        let put_object_output = if self.config.transfer_config.is_multipart_upload_required(
-            self.source_total_size
-                .expect("source_total_size is Some in non-streaming upload path"),
-        ) {
+        let source_total_size = self
+            .source_total_size
+            .expect("source_total_size is Some in non-streaming upload path");
+        let put_object_output = if self
+            .config
+            .transfer_config
+            .is_multipart_upload_required(source_total_size)
+        {
+            check_parts_count(
+                source_total_size,
+                self.config.transfer_config.multipart_chunksize,
+            )?;
             self.multipart_upload(bucket, key, get_object_output_first_chunk)
                 .await?
         } else {
@@ -637,11 +699,8 @@ impl UploadManager {
         key: &str,
         get_object_output_first_chunk: GetObjectOutput,
     ) -> Result<PutObjectOutput> {
-        let storage_class = if self.config.storage_class.is_none() {
-            get_object_output_first_chunk.storage_class().cloned()
-        } else {
-            self.config.storage_class.clone()
-        };
+        let storage_class =
+            self.target_storage_class(get_object_output_first_chunk.storage_class());
 
         let checksum_type = if self.config.full_object_checksum {
             Some(ChecksumType::FullObject)
@@ -1117,6 +1176,10 @@ impl UploadManager {
                 .parallel_upload_semaphore
                 .acquire_owned()
                 .await?;
+            // A permit is freed when a part finishes, including when it fails.
+            if let Some(e) = upload_part_tasks.take_failure() {
+                return Err(e);
+            }
             let task: JoinHandle<Result<()>> = task::spawn(async move {
                 let _permit = permit; // Keep the semaphore permit in scope
                 let range = format!("bytes={}-{}", offset, offset + chunksize - 1);
@@ -1568,6 +1631,10 @@ impl UploadManager {
                 if self.cancellation_token.is_cancelled() {
                     return Err(anyhow!(S3syncError::Cancelled));
                 }
+                // Do not read more of the stream for an upload that has already failed.
+                if let Some(e) = upload_part_tasks.take_failure() {
+                    return Err(stream_part_task_error(e));
+                }
 
                 // Read up to config_chunksize bytes for this part.
                 let mut buffer = vec![0u8; config_chunksize];
@@ -1585,6 +1652,12 @@ impl UploadManager {
                 if n == 0 {
                     // Clean EOF on a chunk boundary.
                     break;
+                }
+                if part_number > MAX_PARTS_COUNT {
+                    return Err(anyhow!(
+                        "the stream is larger than the {MAX_PARTS_COUNT} parts of {config_chunksize} bytes \
+                         that S3 allows for one upload. Use a larger --multipart-chunksize."
+                    ));
                 }
                 buffer.truncate(n);
                 let is_last_chunk = n < config_chunksize;
@@ -1633,6 +1706,10 @@ impl UploadManager {
                     .parallel_upload_semaphore
                     .acquire_owned()
                     .await?;
+                // A permit is freed when a part finishes, including when it fails.
+                if let Some(e) = upload_part_tasks.take_failure() {
+                    return Err(stream_part_task_error(e));
+                }
 
                 let task: JoinHandle<Result<()>> = task::spawn(async move {
                     let _permit = permit;
@@ -1736,13 +1813,10 @@ impl UploadManager {
             return Err(e);
         }
 
-        upload_part_tasks.join_all(None).await.map_err(|e| {
-            if e.is::<task::JoinError>() {
-                e.context("upload_parts_stream join failed")
-            } else {
-                e.context("upload_parts_stream task failed")
-            }
-        })?;
+        upload_part_tasks
+            .join_all(None)
+            .await
+            .map_err(stream_part_task_error)?;
 
         // Sort parts by part_number since tasks finished in arbitrary order.
         let mut parts = shared_upload_parts.lock().unwrap().clone();
@@ -1882,6 +1956,10 @@ impl UploadManager {
                 .parallel_upload_semaphore
                 .acquire_owned()
                 .await?;
+            // A permit is freed when a part finishes, including when it fails.
+            if let Some(e) = upload_part_tasks.take_failure() {
+                return Err(e);
+            }
             let task: JoinHandle<Result<()>> = task::spawn(async move {
                 let _permit = permit; // Keep the semaphore permit in scope
                 let range = format!("bytes={}-{}", offset, offset + object_part_chunksize - 1);
@@ -2215,11 +2293,7 @@ impl UploadManager {
 
         let buffer_stream = ByteStream::from(buffer);
 
-        let storage_class = if self.config.storage_class.is_none() {
-            get_object_output.storage_class().cloned()
-        } else {
-            self.config.storage_class.clone()
-        };
+        let storage_class = self.target_storage_class(get_object_output.storage_class());
 
         let upload_metadata = UploadMetadata {
             acl: self.config.canned_acl.clone(),
@@ -2593,6 +2667,29 @@ impl UploadManager {
 
     async fn send_stats(&self, stats: SyncStatistics) {
         let _ = self.stats_sender.send(stats).await;
+    }
+
+    /// The storage class to request for the target object.
+    ///
+    /// `--storage-class` always wins. Otherwise the source's class is kept, but
+    /// only between buckets of the same type: a general purpose bucket rejects
+    /// EXPRESS_ONEZONE and a directory bucket rejects the general purpose
+    /// classes, so across bucket types the target's default class is used.
+    fn target_storage_class(
+        &self,
+        source_storage_class: Option<&StorageClass>,
+    ) -> Option<StorageClass> {
+        if self.config.storage_class.is_some() {
+            return self.config.storage_class.clone();
+        }
+
+        let source_is_directory_bucket = self.source.is_express_onezone_storage()
+            || source_storage_class == Some(&StorageClass::ExpressOnezone);
+        if source_is_directory_bucket != self.express_onezone_storage {
+            return None;
+        }
+
+        source_storage_class.cloned()
     }
 
     fn is_auto_chunksize_enabled(&self) -> bool {
@@ -6218,5 +6315,423 @@ mod upload_error_path_tests {
             ) && message.contains("the server-side copy was stopped"),
             "unexpected error: {message}"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // S3 allows at most 10,000 parts per multipart upload.
+    // ------------------------------------------------------------------
+
+    fn part_upload_requests(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.contains("partNumber="))
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn upload_needing_more_than_10000_parts_is_rejected_before_any_request() {
+        let stub = MultipartStub::default();
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        // 4-byte parts: 40,004 bytes are 10,001 parts.
+        let mut t = manager_with_full(
+            stub_endpoint_config(&addr),
+            None,
+            Some(40_004),
+            None,
+            create_pipeline_cancellation_token(),
+            ranged_source(RangedMode::Normal),
+        )
+        .await;
+
+        let err = t
+            .manager
+            .upload("target-bucket", "key", remote_first_chunk("\"cafe-2\""))
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("--multipart-chunksize"),
+            "the error must say how to make the upload fit: {err:#}"
+        );
+        assert_eq!(
+            *requests.lock().unwrap(),
+            Vec::<String>::new(),
+            "nothing may be sent for an upload that cannot complete"
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_of_exactly_10000_parts_is_not_rejected_by_the_part_limit() {
+        let mut config = dead_endpoint_config();
+        config.transfer_config.multipart_threshold = 4;
+        config.transfer_config.multipart_chunksize = 4;
+        let mut t = manager_with(config, None, Some(40_000)).await;
+
+        let err = t
+            .manager
+            .upload("target-bucket", "key", small_body_chunk())
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("create_multipart_upload"),
+            "expected the upload to get as far as the endpoint: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_stream_stops_with_an_error_instead_of_sending_part_10001() {
+        let stub = MultipartStub::default();
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut t = manager_with_full(
+            stub_endpoint_config(&addr),
+            None,
+            None,
+            None,
+            create_pipeline_cancellation_token(),
+            Box::new(NullSource),
+        )
+        .await;
+
+        // 4-byte parts: 10,000 full parts and one more.
+        let reader = Box::new(std::io::Cursor::new(vec![7u8; 40_004]));
+        let err = t
+            .manager
+            .upload_stream("target-bucket", "key", reader)
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("--multipart-chunksize"),
+            "the error must say how to make the upload fit: {err:#}"
+        );
+        let requests = requests.lock().unwrap().clone();
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.contains("partNumber=10001")),
+            "part 10001 must never be sent"
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with("DELETE ")),
+            "the multipart upload must be aborted"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // A failed part ends the transfer; the remaining parts are not attempted.
+    // ------------------------------------------------------------------
+
+    /// 1,000 4-byte parts. Without an early stop every one of them is sent.
+    const MANY_PARTS_SIZE: usize = 4_000;
+    /// Parts already in flight when the first failure is seen may still be
+    /// sent, so the bound is loose; it only has to be far below 1,000.
+    const MAX_PARTS_AFTER_FAILURE: usize = 200;
+
+    #[tokio::test]
+    async fn upload_stream_stops_reading_after_a_part_fails() {
+        let stub = MultipartStub {
+            part_status: 500,
+            ..MultipartStub::default()
+        };
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut t = manager_with_full(
+            stub_endpoint_config(&addr),
+            None,
+            None,
+            None,
+            create_pipeline_cancellation_token(),
+            Box::new(NullSource),
+        )
+        .await;
+
+        let reader = Box::new(std::io::Cursor::new(vec![7u8; MANY_PARTS_SIZE]));
+        let err = t
+            .manager
+            .upload_stream("target-bucket", "key", reader)
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("upload_part() failed"),
+            "unexpected error: {err:#}"
+        );
+        let sent = part_upload_requests(&requests).len();
+        assert!(
+            sent < MAX_PARTS_AFTER_FAILURE,
+            "{sent} parts were sent although the first one failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn multipart_upload_stops_spawning_parts_after_a_part_fails() {
+        let stub = MultipartStub {
+            part_status: 500,
+            ..MultipartStub::default()
+        };
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut t = manager_with_full(
+            stub_endpoint_config(&addr),
+            None,
+            Some(MANY_PARTS_SIZE as u64),
+            None,
+            create_pipeline_cancellation_token(),
+            Box::new(RangedSource {
+                data: vec![7u8; MANY_PARTS_SIZE],
+                mode: RangedMode::Normal,
+            }),
+        )
+        .await;
+
+        let err = t
+            .manager
+            .upload("target-bucket", "key", remote_first_chunk("\"cafe-1000\""))
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("upload_part() failed"),
+            "unexpected error: {err:#}"
+        );
+        let sent = part_upload_requests(&requests).len();
+        assert!(
+            sent < MAX_PARTS_AFTER_FAILURE,
+            "{sent} parts were sent although the first one failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_chunksize_upload_stops_spawning_parts_after_a_part_fails() {
+        let stub = MultipartStub {
+            part_status: 500,
+            ..MultipartStub::default()
+        };
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut config = stub_endpoint_config(&addr);
+        config.transfer_config.auto_chunksize = true;
+        let parts = (0..MANY_PARTS_SIZE / 4)
+            .map(|_| ObjectPart::builder().size(4).build())
+            .collect();
+        let mut t = manager_with_full(
+            config,
+            Some(parts),
+            Some(MANY_PARTS_SIZE as u64),
+            None,
+            create_pipeline_cancellation_token(),
+            Box::new(RangedSource {
+                data: vec![7u8; MANY_PARTS_SIZE],
+                mode: RangedMode::Normal,
+            }),
+        )
+        .await;
+
+        let err = t
+            .manager
+            .upload("target-bucket", "key", remote_first_chunk("\"cafe-1000\""))
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("upload_part() failed"),
+            "unexpected error: {err:#}"
+        );
+        let sent = part_upload_requests(&requests).len();
+        assert!(
+            sent < MAX_PARTS_AFTER_FAILURE,
+            "{sent} parts were sent although the first one failed"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // The source's storage class is only carried over between buckets of
+    // the same type: a general purpose bucket rejects EXPRESS_ONEZONE, and
+    // a directory bucket rejects the general purpose classes.
+    // ------------------------------------------------------------------
+
+    async fn manager_for_express_onezone_target(config: Config) -> TestManager {
+        let client = Arc::new(
+            config
+                .target_client_config
+                .clone()
+                .unwrap()
+                .create_client()
+                .await,
+        );
+        let (stats_sender, stats_receiver) = async_channel::unbounded();
+        let has_warning = Arc::new(AtomicBool::new(false));
+        TestManager {
+            manager: UploadManager::new(
+                client,
+                config,
+                None,
+                create_pipeline_cancellation_token(),
+                stats_sender,
+                None,
+                None,
+                true,
+                Box::new(NullSource),
+                "source-key".to_string(),
+                Some(4),
+                None,
+                None,
+                has_warning.clone(),
+            ),
+            stats_receiver,
+            has_warning,
+        }
+    }
+
+    fn chunk_with_storage_class(storage_class: StorageClass) -> GetObjectOutput {
+        GetObjectOutput::builder()
+            .content_length(4)
+            .storage_class(storage_class)
+            .body(ByteStream::from(b"data".to_vec()))
+            .build()
+    }
+
+    fn storage_class_headers(recorded: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        let headers = recorded.lock().unwrap().clone();
+        assert!(
+            headers
+                .iter()
+                .any(|header| header.starts_with("request-line: ")),
+            "no request reached the endpoint"
+        );
+        headers
+            .into_iter()
+            .filter(|header| header.starts_with("x-amz-storage-class:"))
+            .collect()
+    }
+
+    /// Below the threshold for a PutObject, at it for a CreateMultipartUpload.
+    fn storage_class_config(addr: &str, multipart: bool) -> Config {
+        let mut config = stub_endpoint_config(addr);
+        config.transfer_config.multipart_threshold = if multipart { 4 } else { 8 * 1024 * 1024 };
+        config
+    }
+
+    #[tokio::test]
+    async fn express_onezone_source_class_is_not_sent_to_a_general_purpose_bucket() {
+        for multipart in [false, true] {
+            let (addr, recorded) = spawn_header_recording_stub();
+            let mut t = manager_with(storage_class_config(&addr, multipart), None, Some(4)).await;
+
+            let _ = t
+                .manager
+                .upload(
+                    "target-bucket",
+                    "key",
+                    chunk_with_storage_class(StorageClass::ExpressOnezone),
+                )
+                .await
+                .unwrap_err();
+
+            assert_eq!(
+                storage_class_headers(&recorded),
+                Vec::<String>::new(),
+                "multipart = {multipart}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn general_purpose_source_class_is_not_sent_to_a_directory_bucket() {
+        for multipart in [false, true] {
+            let (addr, recorded) = spawn_header_recording_stub();
+            let mut t =
+                manager_for_express_onezone_target(storage_class_config(&addr, multipart)).await;
+
+            let _ = t
+                .manager
+                .upload(
+                    "target-bucket",
+                    "key",
+                    chunk_with_storage_class(StorageClass::StandardIa),
+                )
+                .await
+                .unwrap_err();
+
+            assert_eq!(
+                storage_class_headers(&recorded),
+                Vec::<String>::new(),
+                "multipart = {multipart}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn source_class_is_kept_between_buckets_of_the_same_type() {
+        for multipart in [false, true] {
+            let (addr, recorded) = spawn_header_recording_stub();
+            let mut t = manager_with(storage_class_config(&addr, multipart), None, Some(4)).await;
+            let _ = t
+                .manager
+                .upload(
+                    "target-bucket",
+                    "key",
+                    chunk_with_storage_class(StorageClass::StandardIa),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                storage_class_headers(&recorded),
+                vec!["x-amz-storage-class: STANDARD_IA"],
+                "general purpose to general purpose, multipart = {multipart}"
+            );
+
+            let (addr, recorded) = spawn_header_recording_stub();
+            let mut t =
+                manager_for_express_onezone_target(storage_class_config(&addr, multipart)).await;
+            let _ = t
+                .manager
+                .upload(
+                    "target-bucket",
+                    "key",
+                    chunk_with_storage_class(StorageClass::ExpressOnezone),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                storage_class_headers(&recorded),
+                vec!["x-amz-storage-class: EXPRESS_ONEZONE"],
+                "directory to directory, multipart = {multipart}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_storage_class_is_always_sent() {
+        for multipart in [false, true] {
+            let (addr, recorded) = spawn_header_recording_stub();
+            let mut config = storage_class_config(&addr, multipart);
+            config.storage_class = Some(StorageClass::Standard);
+            let mut t = manager_with(config, None, Some(4)).await;
+
+            let _ = t
+                .manager
+                .upload(
+                    "target-bucket",
+                    "key",
+                    chunk_with_storage_class(StorageClass::ExpressOnezone),
+                )
+                .await
+                .unwrap_err();
+
+            assert_eq!(
+                storage_class_headers(&recorded),
+                vec!["x-amz-storage-class: STANDARD"],
+                "multipart = {multipart}"
+            );
+        }
     }
 }

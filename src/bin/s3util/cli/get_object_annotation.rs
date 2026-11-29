@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use aws_sdk_s3::operation::get_object_annotation::GetObjectAnnotationOutput;
 use aws_sdk_s3::types::{ChecksumAlgorithm, ChecksumType, ServerSideEncryption};
-use tempfile::NamedTempFile;
+use s3util_rs::storage::local::fs_util;
 use tracing::{info, warn};
 
 use s3util_rs::config::ClientConfig;
@@ -305,13 +305,13 @@ pub async fn run_get_object_annotation(
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let mut tmp = NamedTempFile::new_in(parent)
+    let mut tmp = fs_util::new_temp_file_in(parent)
         .with_context(|| format!("creating temp file next to {outfile}"))?;
     tmp.write_all(&payload)
         .context("writing annotation payload to temp file")?;
     tmp.flush()
         .context("flushing annotation payload temp file")?;
-    tmp.persist(path)
+    fs_util::persist_temp_file(tmp, path)
         .map_err(|e| anyhow::anyhow!("persisting annotation payload to {outfile}: {e}"))?;
 
     // Post-write verification: re-read the saved file and recompute the ETag /
@@ -349,6 +349,7 @@ pub async fn run_get_object_annotation(
 mod tests {
     use super::*;
     use aws_sdk_s3::primitives::ByteStream;
+    use tempfile::NamedTempFile;
 
     // `detect_checksum` ignores the payload, but `annotation_payload` is a
     // required builder field, so every output carries an empty stream.
