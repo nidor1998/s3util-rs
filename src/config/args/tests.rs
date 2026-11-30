@@ -2190,8 +2190,10 @@ mod tests {
 
     #[test]
     fn express_onezone_source_to_local_does_not_choose_an_upload_algorithm() {
-        let config =
-            build_config_from_args(args_with("s3://src--usw2-az1--x-s3/k", "/tmp/target")).unwrap();
+        // The target's parent directory must exist, and `/tmp` does not on Windows.
+        let tmp = tempfile::tempdir().unwrap();
+        let dst = tmp.path().join("target").to_string_lossy().to_string();
+        let config = build_config_from_args(args_with("s3://src--usw2-az1--x-s3/k", &dst)).unwrap();
 
         assert_eq!(config.additional_checksum_algorithm, None);
     }
