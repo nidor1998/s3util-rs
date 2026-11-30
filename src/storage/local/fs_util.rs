@@ -131,11 +131,9 @@ pub fn new_temp_file_in(directory: &Path) -> std::io::Result<NamedTempFile> {
 ///   file is owned by the user running the command, so it is first given the old file's group
 ///   (which succeeds when that user is a member of it). When it still has another group, its
 ///   group bits are restricted to the old file's "other" bits, because the members of the new
-///   group may only have had "other" access to the old file. ACLs are not copied, so the users
-///   and groups named in an ACL of the old file lose the access it gave them. On Linux, the
-///   group bits of a file with an extended POSIX ACL are the ACL mask and not the permissions
-///   of the owning group, so they are reduced to what the ACL gave the owning group (see
-///   [`mode_without_acl_mask`]);
+///   group may only have had "other" access to the old file. ACLs are not copied: on a file
+///   with an extended POSIX ACL the group bits are the ACL mask, so the owning group of the new
+///   file may get more access than its ACL entry gave it on the old file;
 /// - otherwise, the mode that any new file created in that directory gets (0o666 restricted by
 ///   the umask, or by a default ACL).
 ///
@@ -175,9 +173,7 @@ pub fn persist_temp_file(temp_file: NamedTempFile, real_path: &Path) -> Result<(
 #[cfg(unix)]
 fn final_mode(temp_file: &std::fs::File, real_path: &Path, directory: &Path) -> Option<u32> {
     match std::fs::symlink_metadata(real_path) {
-        Ok(metadata) if metadata.is_file() => {
-            Some(existing_file_mode(temp_file, real_path, &metadata))
-        }
+        Ok(metadata) if metadata.is_file() => Some(existing_file_mode(temp_file, &metadata)),
         _ => match new_file_mode_in(directory) {
             Ok(mode) => Some(mode),
             Err(e) => {
@@ -193,20 +189,15 @@ fn final_mode(temp_file: &std::fs::File, real_path: &Path, directory: &Path) -> 
     }
 }
 
-/// Returns the mode for `temp_file` that replaces the existing file at `real_path`, which is
-/// described by `existing`.
+/// Returns the mode for `temp_file` that replaces the existing file described by `existing`.
 ///
 /// `temp_file` is first given the existing file's group when it has another one. If that fails,
 /// the group bits are restricted to the existing file's "other" bits, so that the members of the
 /// new group get no access that they did not have to the existing file.
 #[cfg(unix)]
-fn existing_file_mode(
-    temp_file: &std::fs::File,
-    real_path: &Path,
-    existing: &std::fs::Metadata,
-) -> u32 {
+fn existing_file_mode(temp_file: &std::fs::File, existing: &std::fs::Metadata) -> u32 {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let mode = mode_without_acl_mask(real_path, existing.permissions().mode() & 0o777);
+    let mode = existing.permissions().mode() & 0o777;
 
     let same_group = match temp_file.metadata() {
         Ok(metadata) if metadata.gid() == existing.gid() => true,
@@ -241,92 +232,6 @@ fn existing_file_mode(
 fn restrict_group_bits_to_other_bits(mode: u32) -> u32 {
     let other_bits_as_group_bits = (mode & 0o007) << 3;
     (mode & 0o707) | (mode & other_bits_as_group_bits)
-}
-
-/// Returns `mode`, the permission bits of the existing file at `path`, with the group bits
-/// reduced to the permissions of the owning group.
-///
-/// On Linux, the group bits of a file with an extended POSIX ACL are the ACL mask: the upper
-/// bound for the named users, the named groups and the owning group. The owning group itself
-/// may have less (`group::---` with `mask::r--` shows as `r--` in the mode). The file that
-/// replaces it has no such ACL, so there the same bits would be the permissions of the owning
-/// group, which would then get access that the ACL denied it.
-///
-/// When the ACL cannot be read or understood, the group bits are restricted to the "other"
-/// bits, which every user had anyway.
-#[cfg(target_os = "linux")]
-fn mode_without_acl_mask(path: &Path, mode: u32) -> u32 {
-    // XATTR_SIZE_MAX: no attribute value is larger.
-    let mut acl = vec![0u8; 64 * 1024];
-    match rustix::fs::getxattr(path, "system.posix_acl_access", acl.as_mut_slice()) {
-        Ok(size) => match owning_group_bits_in_acl(&acl[..size]) {
-            Some(owning_group_bits) => mode & (0o707 | (owning_group_bits << 3)),
-            None => {
-                debug!(
-                    path = path.to_string_lossy().as_ref(),
-                    "failed to parse the ACL of the existing file."
-                );
-                restrict_group_bits_to_other_bits(mode)
-            }
-        },
-        // No extended ACL (or a filesystem without ACLs): the group bits are the permissions
-        // of the owning group.
-        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP | rustix::io::Errno::NOSYS) => {
-            mode
-        }
-        Err(e) => {
-            debug!(
-                path = path.to_string_lossy().as_ref(),
-                error = e.to_string(),
-                "failed to read the ACL of the existing file."
-            );
-            restrict_group_bits_to_other_bits(mode)
-        }
-    }
-}
-
-/// Elsewhere, an ACL does not change the meaning of the group bits (macOS), or it is not
-/// looked at.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn mode_without_acl_mask(_path: &Path, mode: u32) -> u32 {
-    mode
-}
-
-/// Returns the permissions (`rwx` as 0-7) that `acl` gives the owning group: its `group::`
-/// entry, limited by the mask entry when there is one. `None` when `acl` is not a POSIX ACL in
-/// the format of the `system.posix_acl_access` extended attribute.
-///
-/// The format (`linux/posix_acl_xattr.h`) is a little-endian u32 version (2) followed by
-/// entries of a u16 tag, a u16 permission set and a u32 id.
-#[cfg(unix)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn owning_group_bits_in_acl(acl: &[u8]) -> Option<u32> {
-    const POSIX_ACL_XATTR_VERSION: u32 = 2;
-    const ACL_GROUP_OBJ: u16 = 0x04;
-    const ACL_MASK: u16 = 0x10;
-
-    let (version, entries) = acl.split_first_chunk::<4>()?;
-    if u32::from_le_bytes(*version) != POSIX_ACL_XATTR_VERSION {
-        return None;
-    }
-    let (entries, remainder) = entries.as_chunks::<8>();
-    if !remainder.is_empty() {
-        return None;
-    }
-
-    let mut owning_group = None;
-    let mut mask = 0o7;
-    for entry in entries {
-        let tag = u16::from_le_bytes([entry[0], entry[1]]);
-        let permissions = u32::from(u16::from_le_bytes([entry[2], entry[3]])) & 0o7;
-        match tag {
-            ACL_GROUP_OBJ => owning_group = Some(permissions),
-            ACL_MASK => mask = permissions,
-            _ => {}
-        }
-    }
-
-    Some(owning_group? & mask)
 }
 
 /// Returns the mode that a new file created with 0o666 in `directory` gets.
@@ -1482,175 +1387,5 @@ mod tests {
         let metadata = std::fs::metadata(&existing_path).unwrap();
         assert_eq!(metadata.gid(), other_gid);
         assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
-    }
-
-    #[cfg(unix)]
-    const ACL_USER_OBJ: u16 = 0x01;
-    #[cfg(unix)]
-    const ACL_USER: u16 = 0x02;
-    #[cfg(unix)]
-    const ACL_GROUP_OBJ: u16 = 0x04;
-    #[cfg(unix)]
-    const ACL_GROUP: u16 = 0x08;
-    #[cfg(unix)]
-    const ACL_MASK: u16 = 0x10;
-    #[cfg(unix)]
-    const ACL_OTHER: u16 = 0x20;
-    /// The id of the entries that name no user or group.
-    #[cfg(unix)]
-    const ACL_UNDEFINED_ID: u32 = u32::MAX;
-
-    /// A POSIX ACL in the format of the `system.posix_acl_access` extended attribute.
-    #[cfg(unix)]
-    fn posix_acl(entries: &[(u16, u16, u32)]) -> Vec<u8> {
-        let mut acl = 2u32.to_le_bytes().to_vec();
-        for (tag, permissions, id) in entries {
-            acl.extend_from_slice(&tag.to_le_bytes());
-            acl.extend_from_slice(&permissions.to_le_bytes());
-            acl.extend_from_slice(&id.to_le_bytes());
-        }
-        acl
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn owning_group_bits_in_acl_are_the_group_entry_limited_by_the_mask() {
-        // group::---, user:1234:r--, mask::r--: the mode shows r-- for the group.
-        let acl = posix_acl(&[
-            (ACL_USER_OBJ, 0o6, ACL_UNDEFINED_ID),
-            (ACL_USER, 0o4, 1234),
-            (ACL_GROUP_OBJ, 0o0, ACL_UNDEFINED_ID),
-            (ACL_MASK, 0o4, ACL_UNDEFINED_ID),
-            (ACL_OTHER, 0o0, ACL_UNDEFINED_ID),
-        ]);
-        assert_eq!(owning_group_bits_in_acl(&acl), Some(0o0));
-
-        // group::rw-, group:1234:rwx, mask::r-x: the owning group effectively has r--.
-        let acl = posix_acl(&[
-            (ACL_USER_OBJ, 0o7, ACL_UNDEFINED_ID),
-            (ACL_GROUP_OBJ, 0o6, ACL_UNDEFINED_ID),
-            (ACL_GROUP, 0o7, 1234),
-            (ACL_MASK, 0o5, ACL_UNDEFINED_ID),
-            (ACL_OTHER, 0o0, ACL_UNDEFINED_ID),
-        ]);
-        assert_eq!(owning_group_bits_in_acl(&acl), Some(0o4));
-
-        // Without a mask the group entry is not limited.
-        let acl = posix_acl(&[
-            (ACL_USER_OBJ, 0o6, ACL_UNDEFINED_ID),
-            (ACL_GROUP_OBJ, 0o4, ACL_UNDEFINED_ID),
-            (ACL_OTHER, 0o0, ACL_UNDEFINED_ID),
-        ]);
-        assert_eq!(owning_group_bits_in_acl(&acl), Some(0o4));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn owning_group_bits_in_acl_rejects_what_is_not_a_posix_acl() {
-        let valid = posix_acl(&[
-            (ACL_USER_OBJ, 0o6, ACL_UNDEFINED_ID),
-            (ACL_GROUP_OBJ, 0o4, ACL_UNDEFINED_ID),
-            (ACL_OTHER, 0o0, ACL_UNDEFINED_ID),
-        ]);
-
-        assert_eq!(owning_group_bits_in_acl(&[]), None);
-        assert_eq!(owning_group_bits_in_acl(&[2, 0]), None);
-        // Truncated in the middle of an entry.
-        assert_eq!(owning_group_bits_in_acl(&valid[..valid.len() - 1]), None);
-        // Another version.
-        let mut other_version = valid.clone();
-        other_version[0] = 3;
-        assert_eq!(owning_group_bits_in_acl(&other_version), None);
-        // No entry for the owning group.
-        let acl = posix_acl(&[(ACL_USER_OBJ, 0o6, ACL_UNDEFINED_ID)]);
-        assert_eq!(owning_group_bits_in_acl(&acl), None);
-    }
-
-    /// Gives `path` the access ACL `acl`. Returns false when the filesystem has no POSIX ACLs.
-    #[cfg(target_os = "linux")]
-    fn set_access_acl(path: &Path, acl: &[u8]) -> bool {
-        match rustix::fs::setxattr(
-            path,
-            "system.posix_acl_access",
-            acl,
-            rustix::fs::XattrFlags::empty(),
-        ) {
-            Ok(()) => true,
-            Err(rustix::io::Errno::NOTSUP) => false,
-            Err(e) => panic!("setxattr failed: {e}"),
-        }
-    }
-
-    // The group bits of a file with an extended ACL are the ACL mask. The file that
-    // replaces it has no ACL, so the same bits there would give the owning group the
-    // access that only a named user had.
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn persisting_over_a_file_with_an_acl_does_not_turn_the_mask_into_group_access() {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        init_dummy_tracing_subscriber();
-
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("existing.dat");
-        std::fs::write(&target, b"old").unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
-        // user::rw-, user:1234:r--, group::---, mask::r--, other::---
-        let acl = posix_acl(&[
-            (ACL_USER_OBJ, 0o6, ACL_UNDEFINED_ID),
-            (ACL_USER, 0o4, 1234),
-            (ACL_GROUP_OBJ, 0o0, ACL_UNDEFINED_ID),
-            (ACL_MASK, 0o4, ACL_UNDEFINED_ID),
-            (ACL_OTHER, 0o0, ACL_UNDEFINED_ID),
-        ]);
-        if !set_access_acl(&target, &acl) {
-            return;
-        }
-        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode_of(&target), 0o640, "the group bits show the mask");
-
-        let mut temp_file = create_temp_file_for_key(target.to_str().unwrap())
-            .await
-            .unwrap();
-        temp_file.write_all(b"new").unwrap();
-        persist_temp_file(temp_file, &target).unwrap();
-
-        assert_eq!(std::fs::read(&target).unwrap(), b"new");
-        let mode = mode_of(&target);
-        assert_eq!(mode, 0o600, "{mode:o}");
-    }
-
-    // The owning group keeps what the ACL gave it, which can be less than the mask.
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn persisting_over_a_file_with_an_acl_keeps_the_access_of_the_owning_group() {
-        use std::os::unix::fs::PermissionsExt;
-        init_dummy_tracing_subscriber();
-
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("existing.dat");
-        std::fs::write(&target, b"old").unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
-        // user::rw-, user:1234:rw-, group::r--, mask::rw-, other::r--
-        let acl = posix_acl(&[
-            (ACL_USER_OBJ, 0o6, ACL_UNDEFINED_ID),
-            (ACL_USER, 0o6, 1234),
-            (ACL_GROUP_OBJ, 0o4, ACL_UNDEFINED_ID),
-            (ACL_MASK, 0o6, ACL_UNDEFINED_ID),
-            (ACL_OTHER, 0o4, ACL_UNDEFINED_ID),
-        ]);
-        if !set_access_acl(&target, &acl) {
-            return;
-        }
-        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode_of(&target), 0o664, "the group bits show the mask");
-
-        let temp_file = create_temp_file_for_key(target.to_str().unwrap())
-            .await
-            .unwrap();
-        persist_temp_file(temp_file, &target).unwrap();
-
-        let mode = mode_of(&target);
-        assert_eq!(mode, 0o644, "{mode:o}");
     }
 }

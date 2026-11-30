@@ -76,10 +76,6 @@ zeroize_derive = "1.5.0"
 # build time and shown in the --version output.
 shadow-rs = { version = "2.0.0", optional = true }
 
-# Reads the POSIX ACL of a file that a download overwrites (getxattr).
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1.6", features = ["fs"] }
-
 [build-dependencies]
 shadow-rs = { version = "2.0.0", optional = true }
 
