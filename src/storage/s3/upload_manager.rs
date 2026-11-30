@@ -4635,118 +4635,128 @@ mod upload_error_path_tests {
         .into_bytes()
     }
 
-    /// Answer one HTTP request on `stream` according to the stub's routing.
-    fn serve_multipart_request(stream: std::net::TcpStream, stub: &MultipartStub) {
+    /// Answer the HTTP requests on `stream` according to the stub's routing.
+    ///
+    /// The connection is kept open for further requests. A test that sends 10,000
+    /// parts would otherwise use as many connections, and the ports of closed
+    /// connections stay reserved for a while: several such tests at once exhaust
+    /// the ephemeral ports on Windows.
+    fn serve_multipart_requests(stream: std::net::TcpStream, stub: &MultipartStub) {
         let mut reader = BufReader::new(stream);
-        let mut request_line = String::new();
-        if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
-            return;
-        }
-        let method = request_line
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let target = request_line
-            .split_whitespace()
-            .nth(1)
-            .unwrap_or("")
-            .to_string();
-        stub.requests
-            .lock()
-            .unwrap()
-            .push(format!("{method} {target}"));
-
-        let mut content_length: usize = 0;
         loop {
-            let mut header = String::new();
-            match reader.read_line(&mut header) {
-                Ok(0) => return,
-                Ok(_) => {
-                    let header = header.trim_end();
-                    if header.is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':')
-                        && name.eq_ignore_ascii_case("content-length")
-                        && let Ok(len) = value.trim().parse()
-                    {
-                        content_length = len;
-                    }
-                }
-                Err(_) => return,
-            }
-        }
-        if content_length > 0 {
-            let mut body = vec![0u8; content_length];
-            if reader.read_exact(&mut body).is_err() {
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
                 return;
             }
-        }
+            let method = request_line
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let target = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
+            stub.requests
+                .lock()
+                .unwrap()
+                .push(format!("{method} {target}"));
 
-        let (status, extra_headers, body): (u16, Vec<(&str, String)>, Vec<u8>) =
-            if method == "POST" && target.contains("uploads") {
-                let body = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+            let mut content_length: usize = 0;
+            loop {
+                let mut header = String::new();
+                match reader.read_line(&mut header) {
+                    Ok(0) => return,
+                    Ok(_) => {
+                        let header = header.trim_end();
+                        if header.is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                            && let Ok(len) = value.trim().parse()
+                        {
+                            content_length = len;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            }
+            if content_length > 0 {
+                let mut body = vec![0u8; content_length];
+                if reader.read_exact(&mut body).is_err() {
+                    return;
+                }
+            }
+
+            let (status, extra_headers, body): (u16, Vec<(&str, String)>, Vec<u8>) =
+                if method == "POST" && target.contains("uploads") {
+                    let body = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
                     <InitiateMultipartUploadResult>\
                     <Bucket>target-bucket</Bucket><Key>key</Key>\
                     <UploadId>cov-upload-id</UploadId>\
                     </InitiateMultipartUploadResult>"
-                    .to_vec();
-                (200, vec![], body)
-            } else if method == "PUT" && target.contains("partNumber=") {
-                if stub.part_status == 200 {
+                        .to_vec();
+                    (200, vec![], body)
+                } else if method == "PUT" && target.contains("partNumber=") {
+                    if stub.part_status == 200 {
+                        (
+                            200,
+                            vec![("etag", "\"cov-part-etag\"".to_string())],
+                            Vec::new(),
+                        )
+                    } else {
+                        (stub.part_status, vec![], xml_error_body("InternalError"))
+                    }
+                } else if method == "PUT" {
                     (
-                        200,
-                        vec![("etag", "\"cov-part-etag\"".to_string())],
-                        Vec::new(),
+                        stub.object_put_status,
+                        vec![],
+                        xml_error_body("StubObjectPutError"),
                     )
-                } else {
-                    (stub.part_status, vec![], xml_error_body("InternalError"))
-                }
-            } else if method == "PUT" {
-                (
-                    stub.object_put_status,
-                    vec![],
-                    xml_error_body("StubObjectPutError"),
-                )
-            } else if method == "DELETE" {
-                if stub.abort_status == 204 {
-                    (204, vec![], Vec::new())
-                } else {
-                    (stub.abort_status, vec![], xml_error_body("NoSuchUpload"))
-                }
-            } else if method == "POST" && target.contains("uploadId=") {
-                let checksum = stub
-                    .complete_checksum_crc32
-                    .as_ref()
-                    .map(|value| format!("<ChecksumCRC32>{value}</ChecksumCRC32>"))
-                    .unwrap_or_default();
-                let body = format!(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                } else if method == "DELETE" {
+                    if stub.abort_status == 204 {
+                        (204, vec![], Vec::new())
+                    } else {
+                        (stub.abort_status, vec![], xml_error_body("NoSuchUpload"))
+                    }
+                } else if method == "POST" && target.contains("uploadId=") {
+                    let checksum = stub
+                        .complete_checksum_crc32
+                        .as_ref()
+                        .map(|value| format!("<ChecksumCRC32>{value}</ChecksumCRC32>"))
+                        .unwrap_or_default();
+                    let body = format!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
                      <CompleteMultipartUploadResult>\
                      <Bucket>target-bucket</Bucket><Key>key</Key>\
                      <ETag>{}</ETag>{checksum}\
                      </CompleteMultipartUploadResult>",
-                    stub.complete_e_tag
-                )
-                .into_bytes();
-                (200, vec![], body)
-            } else {
-                (400, vec![], xml_error_body("BadRequest"))
-            };
+                        stub.complete_e_tag
+                    )
+                    .into_bytes();
+                    (200, vec![], body)
+                } else {
+                    (400, vec![], xml_error_body("BadRequest"))
+                };
 
-        let mut stream = reader.into_inner();
-        let mut head = format!(
-            "HTTP/1.1 {status} stub\r\ncontent-length: {}\r\nconnection: close\r\n",
-            body.len()
-        );
-        for (name, value) in extra_headers {
-            head.push_str(&format!("{name}: {value}\r\n"));
+            let mut head = format!(
+                "HTTP/1.1 {status} stub\r\ncontent-length: {}\r\n",
+                body.len()
+            );
+            for (name, value) in extra_headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            head.push_str("\r\n");
+            let stream = reader.get_mut();
+            if stream.write_all(head.as_bytes()).is_err()
+                || stream.write_all(&body).is_err()
+                || stream.flush().is_err()
+            {
+                return;
+            }
         }
-        head.push_str("\r\n");
-        let _ = stream.write_all(head.as_bytes());
-        let _ = stream.write_all(&body);
-        let _ = stream.flush();
     }
 
     /// Start the stub endpoint; the accept loop runs detached for the rest of
@@ -4758,7 +4768,7 @@ mod upload_error_path_tests {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let stub = stub.clone();
-                thread::spawn(move || serve_multipart_request(stream, &stub));
+                thread::spawn(move || serve_multipart_requests(stream, &stub));
             }
         });
         addr
