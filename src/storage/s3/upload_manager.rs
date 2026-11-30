@@ -1193,6 +1193,11 @@ impl UploadManager {
                 .parallel_upload_semaphore
                 .acquire_owned()
                 .await?;
+            // The wait for a permit can be long, and a cancellation that arrives
+            // during it must not start another part.
+            if self.cancellation_token.is_cancelled() {
+                return Err(anyhow!(S3syncError::Cancelled));
+            }
             // A permit is freed when a part finishes, including when it fails.
             if let Some(e) = upload_part_tasks.take_failure() {
                 return Err(e);
@@ -1655,7 +1660,16 @@ impl UploadManager {
                 // and do not keep waiting for it either: a read of stdin whose producer
                 // has stalled would otherwise hide the failure of a part until the
                 // producer writes again or exits.
-                let mut buffer = vec![0u8; config_chunksize];
+                //
+                // Part 10,001 cannot be sent, so after part 10,000 a single byte is
+                // enough to know that the stream is too large. Reading a whole part
+                // there would wait for a producer that sends less and then stalls.
+                let read_size = if part_number > MAX_PARTS_COUNT {
+                    1
+                } else {
+                    config_chunksize
+                };
+                let mut buffer = vec![0u8; read_size];
                 let rate_limit_bandwidth = self.source.get_rate_limit_bandwidth();
                 let read_result = tokio::select! {
                     biased;
@@ -1730,6 +1744,11 @@ impl UploadManager {
                     .parallel_upload_semaphore
                     .acquire_owned()
                     .await?;
+                // The wait for a permit can be long, and a cancellation that arrives
+                // during it must not start another part.
+                if self.cancellation_token.is_cancelled() {
+                    return Err(anyhow!(S3syncError::Cancelled));
+                }
                 // A permit is freed when a part finishes, including when it fails.
                 if let Some(e) = upload_part_tasks.take_failure() {
                     return Err(stream_part_task_error(e));
@@ -1980,6 +1999,11 @@ impl UploadManager {
                 .parallel_upload_semaphore
                 .acquire_owned()
                 .await?;
+            // The wait for a permit can be long, and a cancellation that arrives
+            // during it must not start another part.
+            if self.cancellation_token.is_cancelled() {
+                return Err(anyhow!(S3syncError::Cancelled));
+            }
             // A permit is freed when a part finishes, including when it fails.
             if let Some(e) = upload_part_tasks.take_failure() {
                 return Err(e);
@@ -6557,6 +6581,244 @@ mod upload_error_path_tests {
                 .any(|request| request.starts_with("DELETE ")),
             "the multipart upload must be aborted: {requests:?}"
         );
+    }
+
+    // One byte after part 10,000 already proves that the stream is too large, so
+    // the error must not wait for a producer that sends less than a part and stalls.
+    #[tokio::test]
+    async fn upload_stream_reports_the_part_limit_without_waiting_for_a_whole_part() {
+        let stub = MultipartStub::default();
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut t = manager_with_full(
+            stub_endpoint_config(&addr),
+            None,
+            None,
+            None,
+            create_pipeline_cancellation_token(),
+            Box::new(NullSource),
+        )
+        .await;
+
+        // 4-byte parts: 10,000 full parts, one more byte, then nothing more and no EOF.
+        let reader = Box::new(PendingAfterData {
+            inner: std::io::Cursor::new(vec![7u8; 40_001]),
+        });
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            t.manager.upload_stream("target-bucket", "key", reader),
+        )
+        .await
+        .expect("the part limit must be reported as soon as one more byte arrives")
+        .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("--multipart-chunksize"),
+            "unexpected error: {err:#}"
+        );
+        let requests = requests.lock().unwrap().clone();
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.contains("partNumber=10001")),
+            "part 10001 must never be sent"
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with("DELETE ")),
+            "the multipart upload must be aborted"
+        );
+    }
+
+    // A stream of exactly 10,000 parts is within the limit: the probe for one
+    // more byte sees EOF and the upload is completed.
+    #[tokio::test]
+    async fn upload_stream_of_exactly_10000_parts_is_not_rejected() {
+        let stub = MultipartStub::default();
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut config = stub_endpoint_config(&addr);
+        config.disable_etag_verify = true;
+        let mut t = manager_with_full(
+            config,
+            None,
+            None,
+            None,
+            create_pipeline_cancellation_token(),
+            Box::new(NullSource),
+        )
+        .await;
+
+        let reader = Box::new(std::io::Cursor::new(vec![7u8; 40_000]));
+        t.manager
+            .upload_stream("target-bucket", "key", reader)
+            .await
+            .unwrap();
+
+        let requests = requests.lock().unwrap().clone();
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.contains("partNumber=10000&")),
+            "part 10000 must be sent"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.starts_with("DELETE ")),
+            "the multipart upload must not be aborted"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // A cancellation that arrives while the part loop waits for an upload
+    // permit must not start another part.
+    // ------------------------------------------------------------------
+
+    /// Holds every upload permit until the multipart upload has been created
+    /// (so the part loop is waiting for a permit), then cancels the pipeline
+    /// and frees the permits.
+    async fn cancel_while_the_part_loop_waits_for_a_permit(
+        config: &Config,
+        token: PipelineCancellationToken,
+        requests: Arc<Mutex<Vec<String>>>,
+    ) {
+        let semaphore = config
+            .target_client_config
+            .as_ref()
+            .unwrap()
+            .parallel_upload_semaphore
+            .clone();
+        let all_permits = semaphore.available_permits() as u32;
+        let permits = semaphore.acquire_many_owned(all_permits).await.unwrap();
+
+        let multipart_upload_created = |requests: &Arc<Mutex<Vec<String>>>| {
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| request.starts_with("POST ") && request.contains("uploads"))
+        };
+        while !multipart_upload_created(&requests) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Give the part loop time to reach the permit.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        token.cancel();
+        drop(permits);
+    }
+
+    fn assert_cancelled_before_any_part(
+        result: Result<PutObjectOutput>,
+        requests: &Arc<Mutex<Vec<String>>>,
+    ) {
+        let err = result.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<S3syncError>(),
+            Some(&S3syncError::Cancelled)
+        );
+        let sent = part_upload_requests(requests);
+        assert!(
+            sent.is_empty(),
+            "a part was started after the cancellation: {sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_stream_cancelled_while_waiting_for_a_permit_starts_no_part() {
+        let stub = MultipartStub::default();
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let config = stub_endpoint_config(&addr);
+        let token = create_pipeline_cancellation_token();
+        let mut t = manager_with_full(
+            config.clone(),
+            None,
+            None,
+            None,
+            token.clone(),
+            Box::new(NullSource),
+        )
+        .await;
+
+        // A single short part: it is the last one, so no later iteration of the
+        // part loop gets to see the cancellation.
+        let reader = Box::new(std::io::Cursor::new(b"aaa".to_vec()));
+        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(
+                cancel_while_the_part_loop_waits_for_a_permit(&config, token, requests.clone()),
+                t.manager.upload_stream("target-bucket", "key", reader),
+            )
+        })
+        .await
+        .expect("the upload did not finish");
+
+        assert_cancelled_before_any_part(result, &requests);
+    }
+
+    #[tokio::test]
+    async fn multipart_upload_cancelled_while_waiting_for_a_permit_starts_no_part() {
+        let stub = MultipartStub::default();
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let config = stub_endpoint_config(&addr);
+        let token = create_pipeline_cancellation_token();
+        // A 4-byte object is a single part: the last one.
+        let mut t = manager_with_full(
+            config.clone(),
+            None,
+            Some(4),
+            None,
+            token.clone(),
+            ranged_source(RangedMode::Normal),
+        )
+        .await;
+
+        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(
+                cancel_while_the_part_loop_waits_for_a_permit(&config, token, requests.clone()),
+                t.manager
+                    .upload("target-bucket", "key", remote_first_chunk("\"cafe-1\"")),
+            )
+        })
+        .await
+        .expect("the upload did not finish");
+
+        assert_cancelled_before_any_part(result, &requests);
+    }
+
+    #[tokio::test]
+    async fn auto_chunksize_upload_cancelled_while_waiting_for_a_permit_starts_no_part() {
+        let stub = MultipartStub::default();
+        let requests = stub.requests.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut config = stub_endpoint_config(&addr);
+        config.transfer_config.auto_chunksize = true;
+        let token = create_pipeline_cancellation_token();
+        // A 4-byte object with one source part is a single part: the last one.
+        let mut t = manager_with_full(
+            config.clone(),
+            Some(vec![ObjectPart::builder().size(4).build()]),
+            Some(4),
+            None,
+            token.clone(),
+            ranged_source(RangedMode::Normal),
+        )
+        .await;
+
+        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(
+                cancel_while_the_part_loop_waits_for_a_permit(&config, token, requests.clone()),
+                t.manager
+                    .upload("target-bucket", "key", remote_first_chunk("\"cafe-1\"")),
+            )
+        })
+        .await
+        .expect("the upload did not finish");
+
+        assert_cancelled_before_any_part(result, &requests);
     }
 
     #[tokio::test]
