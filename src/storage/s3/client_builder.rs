@@ -96,6 +96,16 @@ impl ClientConfig {
 
                 config_loader =
                     config_loader.credentials_provider(builder.profile_name(profile_name).build());
+
+                // The loader reads every other profile setting itself
+                // (endpoint_url, use_fips_endpoint, use_dualstack_endpoint, ...).
+                // Without the profile name and files it reads them from the
+                // default profile in ~/.aws, so a request signed for the named
+                // profile would go to the default profile's endpoint.
+                config_loader = config_loader.profile_name(profile_name);
+                if let Some(profile_files) = self.profile_files() {
+                    config_loader = config_loader.profile_files(profile_files);
+                }
             }
             crate::types::S3Credentials::FromEnvironment => {
                 // The default chain (environment, default profile, ...) must read
@@ -448,6 +458,111 @@ mod tests {
         assert_eq!(
             client.config().region().unwrap().to_string(),
             "my-region".to_string()
+        );
+    }
+
+    fn profile_client_config(
+        config_file: &std::path::Path,
+        credentials_file: &std::path::Path,
+        profile: &str,
+        endpoint_url: Option<&str>,
+    ) -> ClientConfig {
+        ClientConfig {
+            client_config_location: ClientConfigLocation {
+                aws_config_file: Some(config_file.into()),
+                aws_shared_credentials_file: Some(credentials_file.into()),
+            },
+            credential: crate::types::S3Credentials::Profile(profile.to_string()),
+            region: None,
+            endpoint_url: endpoint_url.map(str::to_string),
+            force_path_style: false,
+            retry_config: crate::config::RetryConfig {
+                aws_max_attempts: 10,
+                initial_backoff_milliseconds: 100,
+            },
+            cli_timeout_config: crate::config::CLITimeoutConfig {
+                operation_timeout_milliseconds: None,
+                operation_attempt_timeout_milliseconds: None,
+                connect_timeout_milliseconds: None,
+                read_timeout_milliseconds: None,
+            },
+            disable_stalled_stream_protection: false,
+            request_checksum_calculation: RequestChecksumCalculation::WhenRequired,
+            parallel_upload_semaphore: Arc::new(Semaphore::new(1)),
+            accelerate: false,
+            request_payer: None,
+        }
+    }
+
+    fn write_profile_files(directory: &std::path::Path) -> (PathBuf, PathBuf) {
+        let config_file = directory.join("config");
+        let credentials_file = directory.join("credentials");
+        std::fs::write(
+            &config_file,
+            "[default]\nregion = us-west-1\nendpoint_url = http://default.endpoint.local\n\n\
+             [profile with-endpoint]\nregion = us-west-2\nendpoint_url = http://named.endpoint.local\n\n\
+             [profile without-endpoint]\nregion = eu-west-1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &credentials_file,
+            "[default]\naws_access_key_id = d\naws_secret_access_key = d\n\n\
+             [with-endpoint]\naws_access_key_id = a\naws_secret_access_key = a\n\n\
+             [without-endpoint]\naws_access_key_id = b\naws_secret_access_key = b\n\n\
+             [credentials-only]\naws_access_key_id = c\naws_secret_access_key = c\n",
+        )
+        .unwrap();
+        (config_file, credentials_file)
+    }
+
+    #[tokio::test]
+    async fn named_profile_uses_its_own_endpoint_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let (config_file, credentials_file) = write_profile_files(directory.path());
+
+        let sdk_config =
+            profile_client_config(&config_file, &credentials_file, "with-endpoint", None)
+                .load_sdk_config()
+                .await;
+
+        assert_eq!(sdk_config.region().unwrap().as_ref(), "us-west-2");
+        assert_eq!(
+            sdk_config.endpoint_url(),
+            Some("http://named.endpoint.local")
+        );
+    }
+
+    #[tokio::test]
+    async fn named_profile_does_not_use_the_default_profile_endpoint_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let (config_file, credentials_file) = write_profile_files(directory.path());
+
+        for profile in ["without-endpoint", "credentials-only"] {
+            let sdk_config = profile_client_config(&config_file, &credentials_file, profile, None)
+                .load_sdk_config()
+                .await;
+
+            assert_eq!(sdk_config.endpoint_url(), None, "profile: {profile}");
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_endpoint_url_wins_over_the_profile_endpoint_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let (config_file, credentials_file) = write_profile_files(directory.path());
+
+        let sdk_config = profile_client_config(
+            &config_file,
+            &credentials_file,
+            "with-endpoint",
+            Some("http://explicit.endpoint.local"),
+        )
+        .load_sdk_config()
+        .await;
+
+        assert_eq!(
+            sdk_config.endpoint_url(),
+            Some("http://explicit.endpoint.local")
         );
     }
 

@@ -676,3 +676,50 @@ fn get_object_annotation_outfile_in_missing_directory_exits_1() {
         "the missing directory must not be created"
     );
 }
+
+// ---------------------------------------------------------------------------
+// create-bucket --tagging on a bucket that already exists.
+// In us-east-1, CreateBucket answers 200 for a bucket the caller already
+// owns. The stub answers 200 to everything, as S3 does there, so without the
+// HeadBucket probe the command would go on to replace the bucket's tags.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn create_bucket_with_tagging_refuses_an_existing_bucket() {
+    let addr = spawn_stub(StubResponse::ok_empty());
+
+    let (code, _stdout, stderr) = run_against_stub(
+        &addr,
+        &["create-bucket", "s3://existing-bucket", "--tagging", "a=b"],
+    );
+
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    assert!(!stderr.contains("Bucket created."), "stderr: {stderr}");
+    assert!(!stderr.contains("Bucket tagging set."), "stderr: {stderr}");
+}
+
+#[test]
+fn create_bucket_with_tagging_creates_and_tags_a_new_bucket() {
+    let addr = spawn_stub(StubResponse::xml_error(404, "NoSuchBucket"));
+
+    // The stub answers 404 to CreateBucket too, so only the probe outcome is
+    // observable: the command must get past it and fail on the create.
+    let (code, _stdout, stderr) = run_against_stub(
+        &addr,
+        &["create-bucket", "s3://new-bucket", "--tagging", "a=b"],
+    );
+
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(!stderr.contains("already exists"), "stderr: {stderr}");
+}
+
+#[test]
+fn create_bucket_without_tagging_does_not_probe() {
+    let addr = spawn_stub(StubResponse::ok_empty());
+
+    let (code, _stdout, stderr) = run_against_stub(&addr, &["create-bucket", "s3://some-bucket"]);
+
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("Bucket created."), "stderr: {stderr}");
+}

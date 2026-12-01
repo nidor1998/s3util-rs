@@ -12,7 +12,8 @@ use super::tagging::parse_tagging_to_tags;
 /// Runtime entry for `s3util create-bucket s3://<BUCKET>`.
 ///
 /// Issues `CreateBucket` using the region from `--target-region`. With
-/// `--tagging`, follows up with `PutBucketTagging`. If the tagging step fails
+/// `--tagging`, follows up with `PutBucketTagging`; an existing bucket is
+/// refused first (exit 1) so its tags are never replaced. If the tagging step fails
 /// after the bucket has been created, exits with [`ExitStatus::Warning`]
 /// (exit code 3) and logs a warning explaining the partial state.
 /// No automatic rollback is performed.
@@ -40,9 +41,15 @@ pub async fn run_create_bucket(
 
     let client = client_config.create_client().await;
 
-    if args.if_not_exists {
+    // PutBucketTagging replaces the whole tag set, so it must only follow a
+    // create that made a new bucket. In us-east-1, CreateBucket answers 200
+    // for a bucket the caller already owns, which would let the tagging step
+    // overwrite that bucket's tags. So `--tagging` probes too (a dry run makes
+    // no request for it) and refuses a bucket that is already there.
+    let probe_for_tagging = tagging.is_some() && !args.dry_run;
+    if args.if_not_exists || probe_for_tagging {
         match api::head_bucket(&client, &bucket).await {
-            Ok(_) => {
+            Ok(_) if args.if_not_exists => {
                 if args.dry_run {
                     info!(bucket = %bucket, "[dry-run] would skip: bucket exists.");
                 } else {
@@ -50,10 +57,20 @@ pub async fn run_create_bucket(
                 }
                 return Ok(ExitStatus::Success);
             }
+            Ok(_) => {
+                return Err(anyhow::anyhow!(
+                    "bucket s3://{bucket} already exists; nothing was created or tagged. \
+                     Use put-bucket-tagging to change the tags of an existing bucket."
+                ));
+            }
             Err(HeadError::BucketNotFound) | Err(HeadError::NotFound) => {
                 // bucket doesn't exist — fall through to the normal create flow
             }
-            Err(HeadError::Other(e)) => return Err(e),
+            Err(HeadError::Other(e)) if args.if_not_exists => return Err(e),
+            Err(HeadError::Other(_)) => {
+                // The probe is only a guard for the tagging step (e.g. the
+                // caller may lack s3:ListBucket). CreateBucket decides.
+            }
         }
     }
 

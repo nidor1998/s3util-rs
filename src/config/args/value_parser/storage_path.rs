@@ -7,6 +7,8 @@ const INVALID_SCHEME: &str = "scheme must be s3:// .";
 const INVALID_PATH: &str = "path must be a valid URL or a local path.";
 const NO_BUCKET_NAME_SPECIFIED: &str = "bucket name must be specified.";
 const NO_PATH_SPECIFIED: &str = "path must be specified.";
+const INVALID_BUCKET_NAME: &str =
+    "bucket name must not contain user info ('@'), a port (':') or control characters.";
 // An access point ARN used as the bucket: capture 1 is the ARN, capture 2 the key.
 // Covers every partition (`aws`, `aws-cn`, `aws-us-gov`, ...), multi-region
 // access points (empty region) and S3 on Outposts, whose ARN carries
@@ -49,6 +51,9 @@ pub fn check_storage_path(path: &str) -> Result<String, String> {
             }
             if !is_bucket_followed_by_prefix(path) {
                 return Err(INVALID_PATH.to_string());
+            }
+            if parsed.host_str() != Some(raw_authority(path)) {
+                return Err(INVALID_BUCKET_NAME.to_string());
             }
         }
         _ => {
@@ -191,6 +196,21 @@ fn is_bucket_followed_by_prefix(path: &str) -> bool {
     }
 }
 
+/// The text between `://` and the first `/`, `?` or `#`, exactly as typed.
+///
+/// The url crate builds the host from a normalized form of this text: it drops
+/// user info (`user@`), a port (`:9000`) and any tab or newline. The bucket is
+/// taken from that host, so `s3://staging@prod-bucket/key` would address
+/// `prod-bucket`. Comparing the host with this raw text rejects such a path
+/// instead of running the command on a bucket the user did not write.
+fn raw_authority(path: &str) -> &str {
+    let after_authority = path.find("://").map(|i| &path[i + 3..]).unwrap_or(path);
+    match after_authority.find(['/', '?', '#']) {
+        Some(i) => &after_authority[..i],
+        None => after_authority,
+    }
+}
+
 fn is_windows_absolute_path(path: &str) -> bool {
     if !cfg!(windows) {
         return false;
@@ -219,6 +239,45 @@ mod tests {
     #[test]
     fn check_valid_url_error() {
         assert!(check_storage_path("s3://arn:aws").is_err());
+    }
+
+    #[test]
+    fn s3_url_whose_bucket_differs_from_the_typed_text_is_rejected() {
+        for url in [
+            "s3://staging@prod-bucket/key",
+            "s3://user:pass@prod-bucket/key",
+            "s3://prod-bucket:9000",
+            "s3://prod-bucket:9000/key",
+            "s3://prod-\nbucket/key",
+            "s3://prod-\tbucket/key",
+            "s3://prod-\rbucket",
+        ] {
+            assert_eq!(
+                check_storage_path(url),
+                Err(INVALID_BUCKET_NAME.to_string()),
+                "url: {url:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn s3_url_bucket_is_kept_as_typed() {
+        for bucket in [
+            "my-bucket",
+            "my.bucket.name",
+            "My_Legacy.Bucket",
+            "base--usw2-az1--x-s3",
+            "alias-0123456789abcdef-s3alias",
+        ] {
+            for suffix in ["", "/", "/key", "/dir/key?a#b"] {
+                let url = format!("s3://{bucket}{suffix}");
+                check_storage_path(&url).unwrap();
+                match parse_storage_path(&url) {
+                    StoragePath::S3 { bucket: parsed, .. } => assert_eq!(parsed, bucket),
+                    _ => panic!("expected S3 path for {url}"),
+                }
+            }
+        }
     }
 
     #[test]
