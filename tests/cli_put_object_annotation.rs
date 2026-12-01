@@ -163,8 +163,11 @@ fn missing_payload_file_exits_1_without_network() {
     ]));
     assert!(!ok, "a missing payload file should fail; stderr: {stderr}");
     assert_eq!(code, Some(1), "expected exit code 1; stderr: {stderr}");
+    // The path is not matched as a whole: the error is logged as a quoted
+    // field, which doubles the backslashes of a Windows path.
     assert!(
-        stderr.contains(&format!("reading annotation payload from {missing_str}")),
+        stderr.contains("reading annotation payload from ")
+            && stderr.contains("no-such-payload.bin"),
         "expected the payload read error naming the path; stderr: {stderr}"
     );
 }

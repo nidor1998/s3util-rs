@@ -665,8 +665,10 @@ fn get_object_annotation_outfile_in_missing_directory_exits_1() {
         Some(1),
         "an unwritable outfile must exit 1; stderr: {stderr}"
     );
+    // The path is not matched as a whole: the error is logged as a quoted
+    // field, which doubles the backslashes of a Windows path.
     assert!(
-        stderr.contains(&format!("creating temp file next to {outfile_path}")),
+        stderr.contains("creating temp file next to ") && stderr.contains("annotation.bin"),
         "expected the temp file error naming the outfile; got: {stderr}"
     );
     assert!(
