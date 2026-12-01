@@ -97,7 +97,14 @@ impl ClientConfig {
                 config_loader =
                     config_loader.credentials_provider(builder.profile_name(profile_name).build());
             }
-            crate::types::S3Credentials::FromEnvironment => {}
+            crate::types::S3Credentials::FromEnvironment => {
+                // The default chain (environment, default profile, ...) must read
+                // the files given with --aws-config-file and
+                // --aws-shared-credentials-file, not only ~/.aws.
+                if let Some(profile_files) = self.profile_files() {
+                    config_loader = config_loader.profile_files(profile_files);
+                }
+            }
             crate::types::S3Credentials::NoSignRequest => {
                 config_loader = config_loader.no_credentials();
             }
@@ -125,14 +132,43 @@ impl ClientConfig {
             crate::types::S3Credentials::FromEnvironment
                 | crate::types::S3Credentials::NoSignRequest,
         ) {
-            RegionProviderChain::first_try(self.region.clone().map(Region::new))
-                .or_default_provider()
+            // NoSignRequest deliberately never consults the given profile files.
+            let profile_files = if matches!(
+                &self.credential,
+                crate::types::S3Credentials::FromEnvironment
+            ) {
+                self.profile_files()
+            } else {
+                None
+            };
+
+            match profile_files {
+                Some(profile_files) => {
+                    // The SDK default chain (environment, profile, IMDS), with
+                    // the profile step reading the given files.
+                    RegionProviderChain::first_try(self.region.clone().map(Region::new))
+                        .or_else(aws_config::environment::EnvironmentVariableRegionProvider::new())
+                        .or_else(builder.profile_files(profile_files).build())
+                        .or_else(aws_config::imds::region::ImdsRegionProvider::builder().build())
+                }
+                None => RegionProviderChain::first_try(self.region.clone().map(Region::new))
+                    .or_default_provider(),
+            }
         } else {
             RegionProviderChain::first_try(self.region.clone().map(Region::new))
                 .or_else(builder.build())
         };
 
         Box::new(provider_region)
+    }
+
+    fn profile_files(&self) -> Option<EnvConfigFiles> {
+        build_profile_files(
+            self.client_config_location.aws_config_file.as_ref(),
+            self.client_config_location
+                .aws_shared_credentials_file
+                .as_ref(),
+        )
     }
 
     fn build_retry_config(&self) -> RetryConfig {
@@ -781,6 +817,60 @@ mod tests {
             client.config().region().unwrap().to_string(),
             "eu-west-3".to_string(),
         );
+    }
+
+    #[tokio::test]
+    async fn from_environment_reads_default_profile_from_the_given_credentials_file() {
+        // Without --source-profile/--target-profile the credential files given
+        // on the command line must still be the ones the default chain reads;
+        // ignoring them signs with whatever ~/.aws/credentials holds instead.
+        //
+        // Environment credentials rightly take precedence over any profile
+        // file, so the assertion is only meaningful without them.
+        if std::env::var_os("AWS_ACCESS_KEY_ID").is_some()
+            || std::env::var_os("AWS_PROFILE").is_some()
+        {
+            eprintln!("skipped: AWS_ACCESS_KEY_ID or AWS_PROFILE is set in the environment");
+            return;
+        }
+        init_dummy_tracing_subscriber();
+
+        let client_config = ClientConfig {
+            client_config_location: ClientConfigLocation {
+                aws_config_file: Some("./test_data/test_config/config".into()),
+                aws_shared_credentials_file: Some("./test_data/test_config/credentials".into()),
+            },
+            credential: crate::types::S3Credentials::FromEnvironment,
+            region: Some("us-east-1".to_string()),
+            endpoint_url: Some("https://my.endpoint.local".to_string()),
+            force_path_style: false,
+            retry_config: crate::config::RetryConfig {
+                aws_max_attempts: 10,
+                initial_backoff_milliseconds: 100,
+            },
+            cli_timeout_config: crate::config::CLITimeoutConfig {
+                operation_timeout_milliseconds: None,
+                operation_attempt_timeout_milliseconds: None,
+                connect_timeout_milliseconds: None,
+                read_timeout_milliseconds: None,
+            },
+            disable_stalled_stream_protection: false,
+            request_checksum_calculation: RequestChecksumCalculation::WhenRequired,
+            parallel_upload_semaphore: Arc::new(Semaphore::new(1)),
+            accelerate: false,
+            request_payer: None,
+        };
+
+        use aws_sdk_s3::config::ProvideCredentials;
+        let sdk_config = client_config.load_sdk_config().await;
+        let credentials = sdk_config
+            .credentials_provider()
+            .unwrap()
+            .provide_credentials()
+            .await
+            .unwrap();
+
+        assert_eq!(credentials.access_key_id(), "my_default_profile_access_key");
     }
 
     #[test]

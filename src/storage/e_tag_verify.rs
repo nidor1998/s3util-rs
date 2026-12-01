@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use crate::storage::part_reader::read_part_in_pieces;
 use crate::types::error::S3syncError;
 use crate::types::token::PipelineCancellationToken;
 use anyhow::{Result, anyhow};
 use aws_sdk_s3::types::ServerSideEncryption;
 use tokio::fs::File;
-use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 use tracing::debug;
 
@@ -86,11 +86,15 @@ pub async fn generate_e_tag_hash_from_path(
 
     let mut remaining_bytes = file.metadata().await?.len();
 
+    let mut buffer = Vec::new();
     if remaining_bytes < multipart_threshold as u64 {
-        let mut buffer = vec![0u8; remaining_bytes as usize];
-        file.read_exact(buffer.as_mut_slice()).await?;
+        let mut md5_context = md5::Context::new();
+        read_part_in_pieces(&mut file, remaining_bytes, &mut buffer, |piece| {
+            md5_context.consume(piece)
+        })
+        .await?;
 
-        let final_etag = Ok(generate_e_tag_hash(md5::compute(&buffer).as_slice(), 0));
+        let final_etag = Ok(generate_e_tag_hash(md5_context.finalize().as_slice(), 0));
         debug!(
             path = path.to_str().unwrap(),
             duration_ms = etag_generate_start_time.elapsed().as_millis(),
@@ -108,12 +112,13 @@ pub async fn generate_e_tag_hash_from_path(
             multipart_chunksize
         };
 
-        let mut buffer = Vec::<u8>::with_capacity(multipart_chunksize);
-        buffer.resize_with(real_chunksize, Default::default);
-        file.read_exact(buffer.as_mut_slice()).await?;
+        let mut md5_context = md5::Context::new();
+        read_part_in_pieces(&mut file, real_chunksize as u64, &mut buffer, |piece| {
+            md5_context.consume(piece)
+        })
+        .await?;
 
-        let mut md5_digest = md5::compute(&buffer).as_slice().to_vec();
-        concatnated_md5_hash.append(&mut md5_digest);
+        concatnated_md5_hash.extend_from_slice(md5_context.finalize().as_slice());
         remaining_bytes -= real_chunksize as u64;
         parts_count += 1;
 
@@ -158,6 +163,7 @@ pub async fn generate_e_tag_hash_from_path_with_auto_chunksize(
     let mut parts_count = 0;
     let mut read_bytes: usize = 0;
     let mut concatnated_md5_hash = Vec::new();
+    let mut buffer = Vec::new();
     for chunksize in object_parts {
         // `object_parts` comes from the source's own object-attributes response,
         // so a hostile or non-compliant endpoint controls these sizes. A
@@ -170,22 +176,21 @@ pub async fn generate_e_tag_hash_from_path_with_auto_chunksize(
         if chunksize < 0 || chunksize as u64 > remaining_bytes {
             return Ok(UNKNOWN_E_TAG_VALUE.to_string());
         }
-        let mut buffer = Vec::<u8>::with_capacity(chunksize as usize);
-        buffer.resize_with(chunksize as usize, Default::default);
-        let read_result = file.read_exact(buffer.as_mut_slice()).await;
-        if read_result.is_err() {
-            if let Err(e) = read_result {
-                if e.kind() != std::io::ErrorKind::UnexpectedEof {
-                    return Err(anyhow!("Failed to read: {:?}", e));
-                } else {
-                    return Ok(UNKNOWN_E_TAG_VALUE.to_string());
-                }
+        let mut md5_context = md5::Context::new();
+        let read_result = read_part_in_pieces(&mut file, chunksize as u64, &mut buffer, |piece| {
+            md5_context.consume(piece)
+        })
+        .await;
+        if let Err(e) = read_result {
+            if e.kind() != std::io::ErrorKind::UnexpectedEof {
+                return Err(anyhow!("Failed to read: {:?}", e));
+            } else {
+                return Ok(UNKNOWN_E_TAG_VALUE.to_string());
             }
         }
-        read_bytes += read_result?;
+        read_bytes += chunksize as usize;
 
-        let mut md5_digest = md5::compute(&buffer).as_slice().to_vec();
-        concatnated_md5_hash.append(&mut md5_digest);
+        concatnated_md5_hash.extend_from_slice(md5_context.finalize().as_slice());
         parts_count += 1;
 
         if cancellation_token.is_cancelled() {

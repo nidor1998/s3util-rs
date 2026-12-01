@@ -804,16 +804,12 @@ impl StorageTrait for S3Storage {
 
     fn generate_copy_source_key(&self, key: &str, version_id: Option<String>) -> String {
         let encoded_key = urlencoding::encode(key);
+        let copy_source = format!("{}/{}", copy_source_bucket(&self.bucket), encoded_key);
 
-        if version_id.is_some() {
-            return format!(
-                "{}/{}?versionId={}",
-                self.bucket,
-                encoded_key,
-                version_id.unwrap()
-            );
+        match version_id {
+            Some(version_id) => format!("{copy_source}?versionId={version_id}"),
+            None => copy_source,
         }
-        format!("{}/{}", self.bucket, encoded_key)
     }
 
     fn set_warning(&self) {
@@ -824,6 +820,26 @@ impl StorageTrait for S3Storage {
 
 pub fn remove_s3_prefix(key: &str, prefix: &str) -> String {
     key.to_string().replacen(prefix, "", 1)
+}
+
+/// The part of `x-amz-copy-source` that precedes the key.
+///
+/// A bucket name is used as is. A bucket given as an access point ARN must be
+/// followed by `/object`: `<access point ARN>/object/<key>`. For S3 on Outposts
+/// the object is addressed through the outpost instead of the access point:
+/// `arn:...:outpost/<outpost-id>/object/<key>`.
+fn copy_source_bucket(bucket: &str) -> String {
+    if !bucket.starts_with("arn:") {
+        return bucket.to_string();
+    }
+
+    if bucket.split(':').nth(2) == Some("s3-outposts") {
+        if let Some((outpost, _access_point)) = bucket.split_once("/accesspoint/") {
+            return format!("{outpost}/object");
+        }
+    }
+
+    format!("{bucket}/object")
 }
 
 fn is_express_onezone_storage(bucket: &str) -> bool {
@@ -1092,6 +1108,44 @@ mod tests {
         let key = storage.generate_copy_source_key("k.txt", Some("ABC123".to_string()));
         assert!(key.starts_with("my-bucket/"));
         assert!(key.ends_with("?versionId=ABC123"));
+    }
+
+    #[test]
+    fn s3_storage_generate_copy_source_key_for_access_point_arn_uses_object_resource() {
+        // S3 only accepts an access point copy source as
+        // `<access point ARN>/object/<key>`.
+        let storage = s3_storage_for_test("arn:aws:s3:us-east-1:123456789012:accesspoint/my-ap");
+        assert_eq!(
+            storage.generate_copy_source_key("dir/my file.txt", None),
+            "arn:aws:s3:us-east-1:123456789012:accesspoint/my-ap/object/dir%2Fmy%20file.txt"
+        );
+        assert_eq!(
+            storage.generate_copy_source_key("k.txt", Some("ABC123".to_string())),
+            "arn:aws:s3:us-east-1:123456789012:accesspoint/my-ap/object/k.txt?versionId=ABC123"
+        );
+    }
+
+    #[test]
+    fn s3_storage_generate_copy_source_key_for_other_partition_access_point_arn() {
+        let storage =
+            s3_storage_for_test("arn:aws-us-gov:s3:us-gov-west-1:123456789012:accesspoint/my-ap");
+        assert_eq!(
+            storage.generate_copy_source_key("k.txt", None),
+            "arn:aws-us-gov:s3:us-gov-west-1:123456789012:accesspoint/my-ap/object/k.txt"
+        );
+    }
+
+    #[test]
+    fn s3_storage_generate_copy_source_key_for_outposts_arn_addresses_the_outpost() {
+        // For S3 on Outposts the object is addressed through the outpost,
+        // not the access point: `...:outpost/<outpost-id>/object/<key>`.
+        let storage = s3_storage_for_test(
+            "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904/accesspoint/my-ap",
+        );
+        assert_eq!(
+            storage.generate_copy_source_key("dir/k.txt", None),
+            "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904/object/dir%2Fk.txt"
+        );
     }
 
     #[test]

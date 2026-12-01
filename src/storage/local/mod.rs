@@ -19,6 +19,7 @@ use aws_smithy_runtime_api::client::result::SdkError;
 use aws_smithy_runtime_api::http::{Response, StatusCode};
 use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::byte_stream::Length;
+use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use leaky_bucket::RateLimiter;
@@ -484,7 +485,7 @@ impl LocalStorage {
         )
         .await?;
 
-        temp_file.persist(&real_path)?;
+        fs_util::persist_temp_file(temp_file, &real_path)?;
 
         fs_util::set_last_modified_for_path(&real_path, seconds, nanos)?;
 
@@ -648,6 +649,13 @@ impl LocalStorage {
                 .parallel_upload_semaphore
                 .acquire_owned()
                 .await?;
+
+            // A permit is freed when a part finishes, including when it fails.
+            // A failed part fails the whole download, so the remaining ranges of
+            // the source are not requested.
+            while let Some(Some(finished_part)) = upload_parts_join_handles.next().now_or_never() {
+                finished_part??;
+            }
 
             let task: JoinHandle<Result<()>> = task::spawn(async move {
                 let _permit = permit; // Keep the semaphore permit in scope
@@ -866,7 +874,7 @@ impl LocalStorage {
         .await?;
 
         let real_path = PathBuf::from(key);
-        temp_file.persist(&real_path)?;
+        fs_util::persist_temp_file(temp_file, &real_path)?;
 
         fs_util::set_last_modified_for_path(
             &real_path,
@@ -1892,6 +1900,8 @@ mod put_object_error_path_tests {
     enum PartBehavior {
         /// The ranged `get_object` itself fails.
         GetObjectError,
+        /// The ranged `get_object` fails, counting every attempt.
+        CountedGetObjectError(Arc<std::sync::atomic::AtomicUsize>),
         /// Response without a ContentLength at all.
         NoContentLength,
         /// Body that fails on the first poll (`SdkBody::taken()`).
@@ -1935,6 +1945,10 @@ mod put_object_error_path_tests {
         ) -> Result<GetObjectOutput> {
             match &self.behavior {
                 PartBehavior::GetObjectError => Err(anyhow!("simulated ranged get failure")),
+                PartBehavior::CountedGetObjectError(attempts) => {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Err(anyhow!("simulated ranged get failure"))
+                }
                 PartBehavior::NoContentLength => Ok(GetObjectOutput::builder()
                     .body(ByteStream::from(vec![]))
                     .build()),
@@ -2555,6 +2569,46 @@ mod put_object_error_path_tests {
         assert!(
             format!("{err:#}").contains("simulated ranged get failure"),
             "the cause must be kept: {err:#}"
+        );
+        assert!(!Path::new(&key).exists());
+    }
+
+    // Once a part has failed the download cannot succeed, so the remaining
+    // ranges of the source must not be requested.
+    #[tokio::test]
+    async fn multipart_stops_requesting_parts_after_a_part_fails() {
+        let dir = tempdir();
+        let key = key_in(dir.path(), "out.dat");
+        // 5-byte parts: 5,000 bytes are 1,000 parts, 999 of them ranged GETs.
+        let (config, chunk) = two_part_setup(&key);
+        let t = local_storage_with_config(config, create_pipeline_cancellation_token());
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let err = t
+            .storage
+            .put_object_multipart(
+                &key,
+                "src-key",
+                mock_source(PartBehavior::CountedGetObjectError(attempts.clone())),
+                5_000,
+                None,
+                chunk,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("simulated ranged get failure"),
+            "unexpected error: {err:#}"
+        );
+        // Parts already in flight when the first failure is seen may still be
+        // requested, so the bound is loose; it only has to be far below 999.
+        let attempts = attempts.load(Ordering::SeqCst);
+        assert!(
+            attempts < 200,
+            "{attempts} parts were requested although the first one failed"
         );
         assert!(!Path::new(&key).exists());
     }

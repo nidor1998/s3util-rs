@@ -7,6 +7,8 @@ use aws_sdk_s3::primitives::DateTime;
 use regex::Regex;
 use tempfile::NamedTempFile;
 use tokio::fs::File;
+#[cfg(unix)]
+use tracing::{debug, warn};
 
 pub async fn get_file_size(path: &PathBuf) -> Result<u64> {
     Ok(File::open(path).await?.metadata().await?.len())
@@ -99,8 +101,7 @@ pub async fn create_temp_file_from_key(path: &Path, key: &str) -> Result<NamedTe
     require_directory_for_key(path.to_path_buf(), key).await?;
 
     let temp_directory_path = key_to_directory_without_filename(path.to_path_buf(), key);
-    let file =
-        NamedTempFile::new_in(temp_directory_path).context("NamedTempFile::new_in failed.")?;
+    let file = new_temp_file_in(&temp_directory_path).context("NamedTempFile::new_in failed.")?;
     Ok(file)
 }
 
@@ -109,8 +110,151 @@ pub async fn create_temp_file_for_key(key: &str) -> Result<NamedTempFile> {
 
     let path = PathBuf::from(key);
     let parent = parent_or_current_dir(&path);
-    let file = NamedTempFile::new_in(parent).context("NamedTempFile::new_in failed.")?;
+    let file = new_temp_file_in(parent).context("NamedTempFile::new_in failed.")?;
     Ok(file)
+}
+
+/// Creates the temp file a download is written to before it is renamed into place.
+///
+/// `NamedTempFile` is created with 0o600, so the content being downloaded is never readable by
+/// others. The final mode is applied by [`persist_temp_file`] just before the rename.
+pub fn new_temp_file_in(directory: &Path) -> std::io::Result<NamedTempFile> {
+    NamedTempFile::new_in(directory)
+}
+
+/// Moves the temporary file to `real_path`.
+///
+/// The temporary file is 0o600 while it is written and verified. On Unix, just before the rename,
+/// it gets its final mode:
+/// - when an existing regular file is overwritten, its permission bits (except
+///   setuid/setgid/sticky), so that overwriting never loosens access that was set on it. The new
+///   file is owned by the user running the command, so it is first given the old file's group
+///   (which succeeds when that user is a member of it). When it still has another group, its
+///   group bits are restricted to the old file's "other" bits, because the members of the new
+///   group may only have had "other" access to the old file. ACLs are not copied: on a file
+///   with an extended POSIX ACL the group bits are the ACL mask, so the owning group of the new
+///   file may get more access than its ACL entry gave it on the old file;
+/// - otherwise, the mode that any new file created in that directory gets (0o666 restricted by
+///   the umask, or by a default ACL).
+///
+/// The data is already written and verified at this point, so a failure to work out or apply the
+/// final mode does not fail the transfer: a warning is logged and the file is persisted with
+/// 0o600. This happens, for example, on filesystems that reject chmod (some FUSE, SMB/CIFS or
+/// vfat mounts) or when the probe file cannot be created because the disk or quota is full.
+pub fn persist_temp_file(temp_file: NamedTempFile, real_path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = temp_file.path().parent().unwrap_or(Path::new("."));
+        if let Some(mode) = final_mode(temp_file.as_file(), real_path, directory) {
+            if let Err(e) = temp_file
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(mode))
+            {
+                let path = real_path.to_string_lossy();
+                warn!(
+                    path = path.as_ref(),
+                    mode = format!("{mode:o}"),
+                    error = e.to_string(),
+                    "failed to set the file mode. the file is kept with mode 600."
+                );
+            }
+        }
+    }
+
+    temp_file.persist(real_path)?;
+    Ok(())
+}
+
+/// Returns the final mode for `temp_file`, which is persisted to `real_path` from `directory`,
+/// or `None` (after logging a warning) when it cannot be worked out.
+///
+/// When `real_path` is an existing regular file, `temp_file` may also be given its group.
+#[cfg(unix)]
+fn final_mode(temp_file: &std::fs::File, real_path: &Path, directory: &Path) -> Option<u32> {
+    match std::fs::symlink_metadata(real_path) {
+        Ok(metadata) if metadata.is_file() => Some(existing_file_mode(temp_file, &metadata)),
+        _ => match new_file_mode_in(directory) {
+            Ok(mode) => Some(mode),
+            Err(e) => {
+                let path = real_path.to_string_lossy();
+                warn!(
+                    path = path.as_ref(),
+                    error = format!("{e:#}"),
+                    "failed to determine the mode for a new file. the file is kept with mode 600."
+                );
+                None
+            }
+        },
+    }
+}
+
+/// Returns the mode for `temp_file` that replaces the existing file described by `existing`.
+///
+/// `temp_file` is first given the existing file's group when it has another one. If that fails,
+/// the group bits are restricted to the existing file's "other" bits, so that the members of the
+/// new group get no access that they did not have to the existing file.
+#[cfg(unix)]
+fn existing_file_mode(temp_file: &std::fs::File, existing: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mode = existing.permissions().mode() & 0o777;
+
+    let same_group = match temp_file.metadata() {
+        Ok(metadata) if metadata.gid() == existing.gid() => true,
+        Ok(_) => match std::os::unix::fs::fchown(temp_file, None, Some(existing.gid())) {
+            Ok(()) => true,
+            Err(e) => {
+                debug!(
+                    gid = existing.gid(),
+                    error = e.to_string(),
+                    "failed to give the new file the group of the file it replaces."
+                );
+                false
+            }
+        },
+        Err(e) => {
+            debug!(
+                error = e.to_string(),
+                "failed to read the group of the new file."
+            );
+            false
+        }
+    };
+
+    if same_group {
+        mode
+    } else {
+        restrict_group_bits_to_other_bits(mode)
+    }
+}
+
+#[cfg(unix)]
+fn restrict_group_bits_to_other_bits(mode: u32) -> u32 {
+    let other_bits_as_group_bits = (mode & 0o007) << 3;
+    (mode & 0o707) | (mode & other_bits_as_group_bits)
+}
+
+/// Returns the mode that a new file created with 0o666 in `directory` gets.
+///
+/// The umask cannot be read without setting it (umask(2)), which is process-wide and would
+/// affect files that other threads create meanwhile. So an empty probe file is created instead,
+/// and the kernel applies the umask (or the directory's default ACL) to it like to any new file.
+/// The probe never holds any data.
+#[cfg(unix)]
+fn new_file_mode_in(directory: &Path) -> Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o666))
+        .tempfile_in(directory)
+        .context("tempfile::Builder::tempfile_in failed.")?;
+    let mode = probe
+        .as_file()
+        .metadata()
+        .context("std::fs::File::metadata() failed.")?
+        .permissions()
+        .mode()
+        & 0o777;
+    Ok(mode)
 }
 
 pub async fn require_parent_directory(key: &str) -> Result<()> {
@@ -1069,5 +1213,179 @@ mod tests {
                     .unwrap(),
             )
             .try_init();
+    }
+
+    /// The mode a newly created ordinary file gets under the current umask.
+    #[cfg(unix)]
+    fn mode_of_new_plain_file(dir: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        let probe = dir.join("umask_probe");
+        std::fs::File::create(&probe).unwrap();
+        std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persisted_new_file_gets_the_mode_of_an_ordinary_new_file() {
+        use std::os::unix::fs::PermissionsExt;
+        // A download is an ordinary file: its mode follows the umask, like a
+        // file written by `aws s3 cp`, instead of the 0600 of a temp file.
+        let dir = tempfile::tempdir().unwrap();
+        let expected_mode = mode_of_new_plain_file(dir.path());
+        let target = dir.path().join("downloaded.dat");
+
+        let temp_file = create_temp_file_for_key(target.to_str().unwrap())
+            .await
+            .unwrap();
+        persist_temp_file(temp_file, &target).unwrap();
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, expected_mode, "{mode:o} != {expected_mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn temp_file_is_private_until_persisted() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+        // The content being downloaded must never be readable by others, whatever the final mode.
+        let target = dir.path().join("new.dat");
+        let mut temp_file = create_temp_file_for_key(target.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(mode_of(temp_file.path()), 0o600);
+        temp_file.write_all(b"data").unwrap();
+        assert_eq!(mode_of(temp_file.path()), 0o600);
+
+        let base = format!("{}/", dir.path().display());
+        let temp_file = create_temp_file_from_key(Path::new(&base), "other.dat")
+            .await
+            .unwrap();
+        assert_eq!(mode_of(temp_file.path()), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persisting_over_an_existing_file_keeps_its_mode() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("existing.dat");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let mut temp_file = create_temp_file_for_key(target.to_str().unwrap())
+            .await
+            .unwrap();
+        temp_file.write_all(b"new").unwrap();
+        persist_temp_file(temp_file, &target).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o640, "{mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persisting_over_an_existing_file_drops_setuid_setgid_and_sticky() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        // Content from S3 must never become a setuid/setgid executable just
+        // because the file it replaces was one.
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("tool");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o4755)).unwrap();
+        let existing_mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(existing_mode, 0o4755, "{existing_mode:o}");
+
+        let mut temp_file = create_temp_file_for_key(target.to_str().unwrap())
+            .await
+            .unwrap();
+        temp_file.write_all(b"new").unwrap();
+        persist_temp_file(temp_file, &target).unwrap();
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o755, "{mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn final_mode_is_none_when_the_probe_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        init_dummy_tracing_subscriber();
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing_directory = dir.path().join("missing");
+        let temp_file = NamedTempFile::new_in(dir.path()).unwrap();
+
+        // A new file whose mode cannot be probed is left as it is instead of failing.
+        assert_eq!(
+            final_mode(
+                temp_file.as_file(),
+                &dir.path().join("new.dat"),
+                &missing_directory
+            ),
+            None
+        );
+
+        // An existing file does not need the probe.
+        let existing_path = dir.path().join("existing.dat");
+        std::fs::write(&existing_path, b"old").unwrap();
+        std::fs::set_permissions(&existing_path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(
+            final_mode(temp_file.as_file(), &existing_path, &missing_directory),
+            Some(0o640)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restrict_group_bits_to_other_bits_test() {
+        assert_eq!(restrict_group_bits_to_other_bits(0o660), 0o600);
+        assert_eq!(restrict_group_bits_to_other_bits(0o664), 0o644);
+        assert_eq!(restrict_group_bits_to_other_bits(0o646), 0o646);
+        assert_eq!(restrict_group_bits_to_other_bits(0o674), 0o644);
+        assert_eq!(restrict_group_bits_to_other_bits(0o777), 0o777);
+        assert_eq!(restrict_group_bits_to_other_bits(0o000), 0o000);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persist_temp_file_keeps_the_group_of_an_existing_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        init_dummy_tracing_subscriber();
+
+        let dir = tempfile::tempdir().unwrap();
+        let existing_path = dir.path().join("existing.dat");
+        std::fs::write(&existing_path, b"old").unwrap();
+        let directory_gid = std::fs::metadata(&existing_path).unwrap().gid();
+
+        // Another group that this user is a member of, so that the existing file can be given it.
+        let Ok(output) = std::process::Command::new("id").arg("-G").output() else {
+            return;
+        };
+        let Some(other_gid) = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .filter_map(|gid| gid.parse::<u32>().ok())
+            .find(|gid| *gid != directory_gid)
+        else {
+            return;
+        };
+        std::os::unix::fs::chown(&existing_path, None, Some(other_gid)).unwrap();
+        std::fs::set_permissions(&existing_path, std::fs::Permissions::from_mode(0o660)).unwrap();
+
+        let temp_file = create_temp_file_for_key(existing_path.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(temp_file.as_file().metadata().unwrap().gid(), directory_gid);
+        persist_temp_file(temp_file, &existing_path).unwrap();
+
+        let metadata = std::fs::metadata(&existing_path).unwrap();
+        assert_eq!(metadata.gid(), other_gid);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
     }
 }

@@ -40,6 +40,7 @@ pub mod annotation;
 pub mod checksum;
 pub mod e_tag_verify;
 pub mod local;
+pub(crate) mod part_reader;
 pub mod s3;
 
 pub type Storage = Box<dyn StorageTrait + Send + Sync>;

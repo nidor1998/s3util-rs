@@ -1,10 +1,10 @@
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use aws_sdk_s3::operation::get_object_annotation::GetObjectAnnotationOutput;
 use aws_sdk_s3::types::{ChecksumAlgorithm, ChecksumType, ServerSideEncryption};
-use tempfile::NamedTempFile;
+use s3util_rs::storage::local::fs_util;
 use tracing::{info, warn};
 
 use s3util_rs::config::ClientConfig;
@@ -130,7 +130,9 @@ fn check_integrity(
 /// write corrupted the data, so the error is wrapped with context saying the
 /// saved file may be corrupted. `Verified`/`Unverifiable` are both success (the
 /// pre-write step already warned about un-verifiability).
+#[allow(clippy::too_many_arguments)]
 fn verify_saved_file(
+    on_disk: &[u8],
     path: &Path,
     content_length: Option<i64>,
     e_tag: Option<&str>,
@@ -139,9 +141,7 @@ fn verify_saved_file(
     bucket: &str,
     key: &str,
 ) -> Result<()> {
-    let on_disk = std::fs::read(path)
-        .with_context(|| format!("re-reading saved file {} for verification", path.display()))?;
-    check_integrity(&on_disk, content_length, e_tag, sse, checksum, bucket, key).with_context(
+    check_integrity(on_disk, content_length, e_tag, sse, checksum, bucket, key).with_context(
         || {
             format!(
                 "post-write verification failed for s3://{bucket}/{key}: the saved file {} may be corrupted",
@@ -150,6 +150,37 @@ fn verify_saved_file(
         },
     )?;
     Ok(())
+}
+
+/// Writes `payload` to a temp file next to `path`, renames it to `path`, and
+/// returns the bytes read back from the saved file.
+fn save_payload(path: &Path, payload: &[u8]) -> Result<Vec<u8>> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut tmp = fs_util::new_temp_file_in(parent)
+        .with_context(|| format!("creating temp file next to {}", path.display()))?;
+    tmp.write_all(payload)
+        .context("writing annotation payload to temp file")?;
+    tmp.flush()
+        .context("flushing annotation payload temp file")?;
+    // The saved file gets the mode of the file it replaces, which may not allow
+    // its owner to read it. A handle taken before the rename refers to the same
+    // file and can be read whatever the final mode is.
+    let mut saved = tmp
+        .as_file()
+        .try_clone()
+        .context("duplicating the annotation payload temp file handle")?;
+    fs_util::persist_temp_file(tmp, path)
+        .map_err(|e| anyhow::anyhow!("persisting annotation payload to {}: {e}", path.display()))?;
+
+    let mut on_disk = Vec::with_capacity(payload.len());
+    saved
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| saved.read_to_end(&mut on_disk))
+        .with_context(|| format!("re-reading saved file {} for verification", path.display()))?;
+    Ok(on_disk)
 }
 
 /// Runtime entry for
@@ -301,24 +332,14 @@ pub async fn run_get_object_annotation(
     }
 
     let path = Path::new(outfile);
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let mut tmp = NamedTempFile::new_in(parent)
-        .with_context(|| format!("creating temp file next to {outfile}"))?;
-    tmp.write_all(&payload)
-        .context("writing annotation payload to temp file")?;
-    tmp.flush()
-        .context("flushing annotation payload temp file")?;
-    tmp.persist(path)
-        .map_err(|e| anyhow::anyhow!("persisting annotation payload to {outfile}: {e}"))?;
+    let on_disk = save_payload(path, &payload)?;
 
     // Post-write verification: re-read the saved file and recompute the ETag /
     // additional checksum from disk (cp-style, rename-then-verify order). A
     // mismatch can only mean the write corrupted the data; the file is left in
     // place and we return Err.
     verify_saved_file(
+        &on_disk,
         path,
         content_length,
         e_tag.as_deref(),
@@ -662,10 +683,9 @@ mod tests {
             ChecksumAlgorithm::Crc64Nvme,
             annotation::compute_checksum_base64(payload, ChecksumAlgorithm::Crc64Nvme),
         );
-        let tmp = NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), payload).unwrap();
         let res = verify_saved_file(
-            tmp.path(),
+            payload,
+            Path::new("saved.bin"),
             Some(payload.len() as i64),
             None,
             None,
@@ -685,10 +705,17 @@ mod tests {
             ChecksumAlgorithm::Crc64Nvme,
             annotation::compute_checksum_base64(payload, ChecksumAlgorithm::Crc64Nvme),
         );
-        let tmp = NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), b"totally different bytes").unwrap();
-        let err =
-            verify_saved_file(tmp.path(), None, None, None, Some(&checksum), "b", "k").unwrap_err();
+        let err = verify_saved_file(
+            b"totally different bytes",
+            Path::new("saved.bin"),
+            None,
+            None,
+            None,
+            Some(&checksum),
+            "b",
+            "k",
+        )
+        .unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("may be corrupted"), "got: {msg}");
     }
@@ -699,10 +726,9 @@ mod tests {
         // correctly-written file must still pass (Unverifiable is treated as
         // success, matching the pre-write path). Content-length still matches.
         let payload = b"hello world";
-        let tmp = NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), payload).unwrap();
         let res = verify_saved_file(
-            tmp.path(),
+            payload,
+            Path::new("saved.bin"),
             Some(payload.len() as i64),
             None,
             None,
@@ -711,5 +737,38 @@ mod tests {
             "k",
         );
         assert!(res.is_ok(), "expected ok, got: {res:?}");
+    }
+
+    #[test]
+    fn save_payload_writes_the_file_and_returns_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("annotation.bin");
+
+        let on_disk = save_payload(&path, b"hello world").unwrap();
+
+        assert_eq!(on_disk, b"hello world");
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello world");
+    }
+
+    // The replacement keeps the mode of the file it overwrites, so the saved
+    // file may not be readable through its path, even by its owner.
+    #[cfg(unix)]
+    #[test]
+    fn save_payload_reads_back_a_file_that_its_owner_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("write-only.bin");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            // Running as root: the mode does not restrict reads.
+            return;
+        }
+
+        let on_disk = save_payload(&path, b"hello world").unwrap();
+
+        assert_eq!(on_disk, b"hello world");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o200, "the mode of the overwritten file must be kept");
     }
 }
