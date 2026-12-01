@@ -145,3 +145,26 @@ fn oversize_file_payload_exits_1_without_network() {
         "expected size-limit error message; stderr: {stderr}"
     );
 }
+
+#[test]
+fn missing_payload_file_exits_1_without_network() {
+    // The payload file is opened before any API call, so a path that does not
+    // exist must fail locally, naming the path. No credentials are needed.
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let missing = dir.path().join("no-such-payload.bin");
+    let missing_str = missing.to_str().expect("UTF-8 temp path");
+    let (ok, _stdout, stderr, code) = run(s3util().args([
+        "put-object-annotation",
+        "s3://bucket/key",
+        "--annotation-name",
+        "note",
+        "--annotation-payload",
+        missing_str,
+    ]));
+    assert!(!ok, "a missing payload file should fail; stderr: {stderr}");
+    assert_eq!(code, Some(1), "expected exit code 1; stderr: {stderr}");
+    assert!(
+        stderr.contains(&format!("reading annotation payload from {missing_str}")),
+        "expected the payload read error naming the path; stderr: {stderr}"
+    );
+}

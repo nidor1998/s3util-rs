@@ -4950,6 +4950,8 @@ mod upload_error_path_tests {
     struct RangedSource {
         data: Vec<u8>,
         mode: RangedMode,
+        /// Version id of every ranged `get_object` request, in arrival order.
+        requested_version_ids: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     #[async_trait]
@@ -4963,13 +4965,14 @@ mod upload_error_path_tests {
         async fn get_object(
             &self,
             _key: &str,
-            _version_id: Option<String>,
+            version_id: Option<String>,
             _checksum_mode: Option<ChecksumMode>,
             range: Option<String>,
             _sse_c: Option<String>,
             _sse_c_key: SseCustomerKey,
             _sse_c_key_md5: Option<String>,
         ) -> Result<GetObjectOutput> {
+            self.requested_version_ids.lock().unwrap().push(version_id);
             let range = range.expect("part uploads always request a range");
             let spec = range
                 .strip_prefix("bytes=")
@@ -5164,6 +5167,7 @@ mod upload_error_path_tests {
         Box::new(RangedSource {
             data: PART_DATA.to_vec(),
             mode,
+            requested_version_ids: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -6085,6 +6089,50 @@ mod upload_error_path_tests {
             .unwrap();
         assert_eq!(output.e_tag().unwrap(), "\"cov-complete-etag\"");
         assert!(!t.has_warning.load(Ordering::SeqCst));
+    }
+
+    // A versioned source: parts 2+ are fetched with ranged reads after the
+    // first chunk, and each of them must name the version the first chunk came
+    // from. Otherwise an overwrite of the source during the transfer would mix
+    // two versions into one target object.
+    #[tokio::test]
+    async fn multipart_ranged_reads_request_the_first_chunk_version() {
+        let addr = spawn_multipart_stub(MultipartStub::default());
+        let mut config = stub_endpoint_config(&addr);
+        config.disable_etag_verify = true;
+        config.disable_additional_checksum_verify = true;
+        let requested_version_ids = Arc::new(Mutex::new(Vec::new()));
+        let source: Storage = Box::new(RangedSource {
+            data: PART_DATA.to_vec(),
+            mode: RangedMode::Normal,
+            requested_version_ids: requested_version_ids.clone(),
+        });
+        let mut t = manager_with_full(
+            config,
+            None,
+            Some(8),
+            None,
+            create_pipeline_cancellation_token(),
+            source,
+        )
+        .await;
+
+        let first_chunk = GetObjectOutput::builder()
+            .content_length(4)
+            .e_tag("\"cafe\"")
+            .version_id("source-version-1")
+            .body(ByteStream::from(PART_DATA[..4].to_vec()))
+            .build();
+        t.manager
+            .upload("target-bucket", "key", first_chunk)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *requested_version_ids.lock().unwrap(),
+            vec![Some("source-version-1".to_string())],
+            "the single ranged read (part 2) must carry the source version id"
+        );
     }
 
     // ---- HTTP 412 from a server-side copy gets an explanation ----

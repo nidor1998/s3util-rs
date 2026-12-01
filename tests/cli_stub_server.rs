@@ -632,3 +632,45 @@ fn get_object_annotation_payload_to_stdout_is_delivered_verbatim() {
     );
     assert_eq!(stdout, "x", "the payload must reach stdout verbatim");
 }
+
+/// A verified payload whose output directory does not exist: the temp file
+/// next to the outfile cannot be created, so the command must exit 1 naming
+/// the outfile and must not create the directory or the file.
+#[test]
+fn get_object_annotation_outfile_in_missing_directory_exits_1() {
+    let addr = spawn_stub(annotation_response(
+        b"hello",
+        HELLO_MD5_ETAG,
+        Some("AES256"),
+        vec![],
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing_dir = dir.path().join("no-such-dir");
+    let outfile = missing_dir.join("annotation.bin");
+    let outfile_path = outfile.to_string_lossy().to_string();
+
+    let (code, _stdout, stderr) = run_against_stub(
+        &addr,
+        &[
+            "get-object-annotation",
+            "s3://cov-bucket/key",
+            &outfile_path,
+            "--annotation-name",
+            "cov_note",
+        ],
+    );
+    assert_eq!(
+        code,
+        Some(1),
+        "an unwritable outfile must exit 1; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("creating temp file next to {outfile_path}")),
+        "expected the temp file error naming the outfile; got: {stderr}"
+    );
+    assert!(
+        !missing_dir.exists(),
+        "the missing directory must not be created"
+    );
+}
