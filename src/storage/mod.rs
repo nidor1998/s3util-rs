@@ -1010,6 +1010,61 @@ mod tests {
     }
 
     #[test]
+    fn convert_head_to_get_object_output_copies_optional_string_metadata() {
+        use aws_sdk_s3::operation::head_object::HeadObjectOutput;
+
+        let head = HeadObjectOutput::builder()
+            .content_disposition("attachment; filename=\"a.txt\"")
+            .content_encoding("gzip")
+            .expiration("expiry-date=\"Fri, 21 Dec 2029 00:00:00 GMT\", rule-id=\"rule-1\"")
+            .website_redirect_location("/redirected")
+            .version_id("version-1")
+            .build();
+
+        let got = convert_head_to_get_object_output(head, None);
+        assert_eq!(
+            got.content_disposition(),
+            Some("attachment; filename=\"a.txt\"")
+        );
+        assert_eq!(got.content_encoding(), Some("gzip"));
+        assert_eq!(
+            got.expiration(),
+            Some("expiry-date=\"Fri, 21 Dec 2029 00:00:00 GMT\", rule-id=\"rule-1\"")
+        );
+        assert_eq!(got.website_redirect_location(), Some("/redirected"));
+        assert_eq!(got.version_id(), Some("version-1"));
+    }
+
+    #[test]
+    fn convert_copy_to_put_object_output_copies_optional_string_metadata() {
+        use aws_sdk_s3::operation::copy_object::CopyObjectOutput;
+        use aws_sdk_s3::types::CopyObjectResult;
+
+        let copy = CopyObjectOutput::builder()
+            .copy_object_result(CopyObjectResult::builder().e_tag("\"abc\"").build())
+            .expiration("expiry-date=\"Fri, 21 Dec 2029 00:00:00 GMT\", rule-id=\"rule-1\"")
+            .sse_customer_algorithm("AES256")
+            .sse_customer_key_md5("key-md5")
+            .ssekms_encryption_context("encryption-context")
+            .ssekms_key_id("kms-key-id")
+            .version_id("version-1")
+            .build();
+
+        let got = convert_copy_to_put_object_output(copy, 42);
+        assert_eq!(got.e_tag(), Some("\"abc\""));
+        assert_eq!(got.size(), Some(42));
+        assert_eq!(
+            got.expiration(),
+            Some("expiry-date=\"Fri, 21 Dec 2029 00:00:00 GMT\", rule-id=\"rule-1\"")
+        );
+        assert_eq!(got.sse_customer_algorithm(), Some("AES256"));
+        assert_eq!(got.sse_customer_key_md5(), Some("key-md5"));
+        assert_eq!(got.ssekms_encryption_context(), Some("encryption-context"));
+        assert_eq!(got.ssekms_key_id(), Some("kms-key-id"));
+        assert_eq!(got.version_id(), Some("version-1"));
+    }
+
+    #[test]
     fn parse_range_header_size_calculation_is_inclusive() {
         // bytes=0-9 → 10 bytes, bytes=100-199 → 100 bytes.
         let r = parse_range_header("bytes=0-9").unwrap();
