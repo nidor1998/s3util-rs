@@ -12,8 +12,9 @@ use super::tagging::parse_tagging_to_tags;
 /// Runtime entry for `s3util create-bucket s3://<BUCKET>`.
 ///
 /// Issues `CreateBucket` using the region from `--target-region`. With
-/// `--tagging`, follows up with `PutBucketTagging`; an existing bucket is
-/// refused first (exit 1) so its tags are never replaced. If the tagging step fails
+/// `--tagging`, follows up with `PutBucketTagging`; a bucket that exists, or
+/// whose absence `HeadBucket` cannot confirm, is refused first (exit 1) so an
+/// existing bucket's tags are never replaced. If the tagging step fails
 /// after the bucket has been created, exits with [`ExitStatus::Warning`]
 /// (exit code 3) and logs a warning explaining the partial state.
 /// No automatic rollback is performed.
@@ -45,7 +46,8 @@ pub async fn run_create_bucket(
     // create that made a new bucket. In us-east-1, CreateBucket answers 200
     // for a bucket the caller already owns, which would let the tagging step
     // overwrite that bucket's tags. So `--tagging` probes too (a dry run makes
-    // no request for it) and refuses a bucket that is already there.
+    // no request for it) and refuses a bucket that is already there or that
+    // it cannot confirm is missing.
     let probe_for_tagging = tagging.is_some() && !args.dry_run;
     if args.if_not_exists || probe_for_tagging {
         match api::head_bucket(&client, &bucket).await {
@@ -67,9 +69,16 @@ pub async fn run_create_bucket(
                 // bucket doesn't exist — fall through to the normal create flow
             }
             Err(HeadError::Other(e)) if args.if_not_exists => return Err(e),
-            Err(HeadError::Other(_)) => {
-                // The probe is only a guard for the tagging step (e.g. the
-                // caller may lack s3:ListBucket). CreateBucket decides.
+            Err(HeadError::Other(e)) => {
+                // A 403 (no s3:ListBucket), throttling or a network error
+                // leaves it unknown whether the bucket exists, and CreateBucket
+                // would succeed for one the caller owns. Stop rather than risk
+                // replacing its tags.
+                return Err(e.context(format!(
+                    "could not confirm that bucket s3://{bucket} does not exist; \
+                     nothing was created or tagged (create it without --tagging, \
+                     then run put-bucket-tagging)"
+                )));
             }
         }
     }

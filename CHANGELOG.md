@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `create-bucket --tagging` no longer replaces the tags of an existing bucket. In `us-east-1`, `CreateBucket`
   succeeds for a bucket the caller already owns, and the following `PutBucketTagging` replaced its whole tag
   set. The command now checks with `HeadBucket` first and exits 1 without creating or tagging anything when the
-  bucket exists (with `--if-not-exists` it is still skipped with exit 0). This costs one extra request when
+  bucket exists, or when the check fails for another reason, such as a 403 for a caller without `s3:ListBucket`
+  (with `--if-not-exists` an existing bucket is still skipped with exit 0). This costs one extra request when
   `--tagging` is given.
 - Unit tests compile again: two test fixtures in `upload_manager.rs` were missing a field.
 
