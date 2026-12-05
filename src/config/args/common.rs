@@ -83,6 +83,8 @@ pub(crate) const NO_SOURCE_CREDENTIAL_REQUIRED: &str = "no source credential req
 pub(crate) const NO_TARGET_CREDENTIAL_REQUIRED: &str = "no target credential required\n";
 pub(crate) const TARGET_LOCAL_STORAGE_SPECIFIED_WITH_METADATA_OPTION: &str =
     "with metadata related option, target storage must be s3://\n";
+pub(crate) const TARGET_LOCAL_STORAGE_SPECIFIED_WITH_IF_NONE_MATCH: &str =
+    "with --if-none-match, target storage must be s3://\n";
 pub(crate) const TARGET_LOCAL_STORAGE_SPECIFIED_WITH_DISABLE_PAYLOAD_SIGNING: &str =
     "with --disable-payload-signing, target storage must be s3://\n";
 pub(crate) const TARGET_LOCAL_STORAGE_SPECIFIED_WITH_DISABLE_CONTENT_MD5_HEADER: &str =
@@ -657,6 +659,7 @@ impl CommonTransferArgs {
         self.check_additional_checksum_algorithm_conflict(target)?;
         self.check_auto_chunksize_conflict(source)?;
         self.check_metadata_conflict(target)?;
+        self.check_if_none_match_conflict(target)?;
         self.check_endpoint_url_conflict(source, target)?;
         self.check_disable_payload_signing_conflict(target)?;
         self.check_disable_content_md5_header_conflict(target)?;
@@ -783,6 +786,7 @@ impl CommonTransferArgs {
             && self.website_redirect.is_none()
             && self.expires.is_none()
             && self.tagging.is_none()
+            && self.metadata.is_none()
             && !self.put_last_modified_metadata
         {
             return Ok(());
@@ -790,6 +794,16 @@ impl CommonTransferArgs {
 
         if !is_target_s3(target) {
             return Err(TARGET_LOCAL_STORAGE_SPECIFIED_WITH_METADATA_OPTION.to_string());
+        }
+        Ok(())
+    }
+
+    /// `--if-none-match` is a condition on the S3 write. A local or stdout
+    /// target has no such condition, so the option would be dropped and an
+    /// existing file overwritten.
+    fn check_if_none_match_conflict(&self, target: &str) -> Result<(), String> {
+        if self.if_none_match && !is_target_s3(target) {
+            return Err(TARGET_LOCAL_STORAGE_SPECIFIED_WITH_IF_NONE_MATCH.to_string());
         }
         Ok(())
     }

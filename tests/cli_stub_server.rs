@@ -19,11 +19,14 @@
 //!   oversized payloads) that drive the integrity-verification branches.
 //!
 //! The stub answers **every** request on its listener with one canned
-//! response; each command under test issues exactly one S3 API call.
+//! response; most commands under test issue exactly one S3 API call.
+//! `spawn_stub_by_method` answers HEAD requests differently from the rest,
+//! for commands that probe with HeadBucket before acting.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::thread;
 
 /// Canned HTTP response served for every request the stub receives.
@@ -59,16 +62,22 @@ impl StubResponse {
     }
 }
 
-/// Serve one HTTP/1.1 request on `stream` with the canned response.
+/// Serve one HTTP/1.1 request on `stream` with the response `respond`
+/// picks for the request's method.
 /// The request (headers + body per content-length) is fully read first so
 /// the client never sees a connection reset while still writing.
-fn serve_one(stream: TcpStream, response: &StubResponse) {
+fn serve_one(stream: TcpStream, respond: &(dyn Fn(&str) -> StubResponse + Send + Sync)) {
     let mut reader = BufReader::new(stream);
 
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() || line.is_empty() {
         return;
     }
+    let method = line
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string();
     let mut content_length: usize = 0;
     loop {
         let mut header = String::new();
@@ -96,6 +105,7 @@ fn serve_one(stream: TcpStream, response: &StubResponse) {
         }
     }
 
+    let response = respond(&method);
     let mut stream = reader.into_inner();
     let mut head = format!(
         "HTTP/1.1 {} stub\r\ncontent-length: {}\r\nconnection: close\r\n",
@@ -111,20 +121,39 @@ fn serve_one(stream: TcpStream, response: &StubResponse) {
     let _ = stream.flush();
 }
 
-/// Start a stub S3 endpoint answering every request with `response`.
-/// Returns `host:port`. The accept loop runs on a detached thread for the
-/// rest of the test process's lifetime (each test binds its own port 0).
-fn spawn_stub(response: StubResponse) -> String {
+/// Start a stub S3 endpoint answering each request with what `respond`
+/// returns for its HTTP method. Returns `host:port`. The accept loop runs on
+/// a detached thread for the rest of the test process's lifetime (each test
+/// binds its own port 0).
+fn spawn_stub_with(respond: impl Fn(&str) -> StubResponse + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub listener");
     let addr = listener.local_addr().expect("stub local addr").to_string();
+    let respond = Arc::new(respond);
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
-            let response = response.clone();
-            thread::spawn(move || serve_one(stream, &response));
+            let respond = Arc::clone(&respond);
+            thread::spawn(move || serve_one(stream, &*respond));
         }
     });
     addr
+}
+
+/// Start a stub S3 endpoint answering every request with `response`.
+fn spawn_stub(response: StubResponse) -> String {
+    spawn_stub_with(move |_| response.clone())
+}
+
+/// Start a stub S3 endpoint answering HEAD requests with `head` and every
+/// other request with `other`.
+fn spawn_stub_by_method(head: StubResponse, other: StubResponse) -> String {
+    spawn_stub_with(move |method| {
+        if method == "HEAD" {
+            head.clone()
+        } else {
+            other.clone()
+        }
+    })
 }
 
 /// Build the s3util command for the stub endpoint with static dummy
@@ -675,4 +704,83 @@ fn get_object_annotation_outfile_in_missing_directory_exits_1() {
         !missing_dir.exists(),
         "the missing directory must not be created"
     );
+}
+
+// ---------------------------------------------------------------------------
+// create-bucket --tagging on a bucket that already exists.
+// In us-east-1, CreateBucket answers 200 for a bucket the caller already
+// owns. The stub answers 200 to everything, as S3 does there, so without the
+// HeadBucket probe the command would go on to replace the bucket's tags.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn create_bucket_with_tagging_refuses_an_existing_bucket() {
+    let addr = spawn_stub(StubResponse::ok_empty());
+
+    let (code, _stdout, stderr) = run_against_stub(
+        &addr,
+        &["create-bucket", "s3://existing-bucket", "--tagging", "a=b"],
+    );
+
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    assert!(!stderr.contains("Bucket created."), "stderr: {stderr}");
+    assert!(!stderr.contains("Bucket tagging set."), "stderr: {stderr}");
+}
+
+#[test]
+fn create_bucket_with_tagging_creates_and_tags_a_new_bucket() {
+    // HeadBucket answers 404 with no body, as S3 does for a missing bucket;
+    // CreateBucket and PutBucketTagging then succeed.
+    let not_found = StubResponse {
+        status: 404,
+        headers: vec![],
+        body: Vec::new(),
+    };
+    let addr = spawn_stub_by_method(not_found, StubResponse::ok_empty());
+
+    let (code, _stdout, stderr) = run_against_stub(
+        &addr,
+        &["create-bucket", "s3://new-bucket", "--tagging", "a=b"],
+    );
+
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("Bucket created."), "stderr: {stderr}");
+    assert!(stderr.contains("Bucket tagging set."), "stderr: {stderr}");
+}
+
+#[test]
+fn create_bucket_with_tagging_stops_when_the_probe_is_denied() {
+    // HeadBucket needs s3:ListBucket. A caller without it gets 403 and cannot
+    // tell whether the bucket exists, while CreateBucket and PutBucketTagging
+    // still succeed for a bucket it already owns in us-east-1.
+    let forbidden = StubResponse {
+        status: 403,
+        headers: vec![],
+        body: Vec::new(),
+    };
+    let addr = spawn_stub_by_method(forbidden, StubResponse::ok_empty());
+
+    let (code, _stdout, stderr) = run_against_stub(
+        &addr,
+        &["create-bucket", "s3://existing-bucket", "--tagging", "a=b"],
+    );
+
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("could not confirm that bucket s3://existing-bucket does not exist"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("Bucket created."), "stderr: {stderr}");
+    assert!(!stderr.contains("Bucket tagging set."), "stderr: {stderr}");
+}
+
+#[test]
+fn create_bucket_without_tagging_does_not_probe() {
+    let addr = spawn_stub(StubResponse::ok_empty());
+
+    let (code, _stdout, stderr) = run_against_stub(&addr, &["create-bucket", "s3://some-bucket"]);
+
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("Bucket created."), "stderr: {stderr}");
 }

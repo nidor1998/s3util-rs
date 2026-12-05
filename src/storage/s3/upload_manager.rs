@@ -6896,6 +6896,7 @@ mod upload_error_path_tests {
             Box::new(RangedSource {
                 data: vec![7u8; MANY_PARTS_SIZE],
                 mode: RangedMode::Normal,
+                requested_version_ids: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .await;
@@ -6939,6 +6940,7 @@ mod upload_error_path_tests {
             Box::new(RangedSource {
                 data: vec![7u8; MANY_PARTS_SIZE],
                 mode: RangedMode::Normal,
+                requested_version_ids: Arc::new(Mutex::new(Vec::new())),
             }),
         )
         .await;
