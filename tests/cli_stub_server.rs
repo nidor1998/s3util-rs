@@ -730,17 +730,23 @@ fn create_bucket_with_tagging_refuses_an_existing_bucket() {
 
 #[test]
 fn create_bucket_with_tagging_creates_and_tags_a_new_bucket() {
-    let addr = spawn_stub(StubResponse::xml_error(404, "NoSuchBucket"));
+    // HeadBucket answers 404 with no body, as S3 does for a missing bucket;
+    // CreateBucket and PutBucketTagging then succeed.
+    let not_found = StubResponse {
+        status: 404,
+        headers: vec![],
+        body: Vec::new(),
+    };
+    let addr = spawn_stub_by_method(not_found, StubResponse::ok_empty());
 
-    // The stub answers 404 to CreateBucket too, so only the probe outcome is
-    // observable: the command must get past it and fail on the create.
     let (code, _stdout, stderr) = run_against_stub(
         &addr,
         &["create-bucket", "s3://new-bucket", "--tagging", "a=b"],
     );
 
-    assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(!stderr.contains("already exists"), "stderr: {stderr}");
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("Bucket created."), "stderr: {stderr}");
+    assert!(stderr.contains("Bucket tagging set."), "stderr: {stderr}");
 }
 
 #[test]

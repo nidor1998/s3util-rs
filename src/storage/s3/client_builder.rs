@@ -515,8 +515,25 @@ mod tests {
         (config_file, credentials_file)
     }
 
+    /// The SDK lets `AWS_ENDPOINT_URL` override a profile's `endpoint_url`
+    /// and `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` drop both, so a test that
+    /// asserts on the endpoint read from a profile cannot run while either is
+    /// set. The variables are left alone: tests share the process environment.
+    fn endpoint_url_set_by_environment() -> bool {
+        let set = ["AWS_ENDPOINT_URL", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some());
+        if set {
+            eprintln!("skipped: AWS_ENDPOINT_URL or AWS_IGNORE_CONFIGURED_ENDPOINT_URLS is set");
+        }
+        set
+    }
+
     #[tokio::test]
     async fn named_profile_uses_its_own_endpoint_url() {
+        if endpoint_url_set_by_environment() {
+            return;
+        }
         let directory = tempfile::tempdir().unwrap();
         let (config_file, credentials_file) = write_profile_files(directory.path());
 
@@ -534,6 +551,9 @@ mod tests {
 
     #[tokio::test]
     async fn named_profile_does_not_use_the_default_profile_endpoint_url() {
+        if endpoint_url_set_by_environment() {
+            return;
+        }
         let directory = tempfile::tempdir().unwrap();
         let (config_file, credentials_file) = write_profile_files(directory.path());
 

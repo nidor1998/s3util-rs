@@ -73,11 +73,14 @@ pub async fn run_create_bucket(
                 // A 403 (no s3:ListBucket), throttling or a network error
                 // leaves it unknown whether the bucket exists, and CreateBucket
                 // would succeed for one the caller owns. Stop rather than risk
-                // replacing its tags.
+                // replacing its tags. The way out is only safe for a bucket
+                // that is known to be new, so the message says so.
                 return Err(e.context(format!(
                     "could not confirm that bucket s3://{bucket} does not exist; \
-                     nothing was created or tagged (create it without --tagging, \
-                     then run put-bucket-tagging)"
+                     nothing was created or tagged (only if you are sure it does \
+                     not exist yet, create it without --tagging, then run \
+                     put-bucket-tagging; on an existing bucket put-bucket-tagging \
+                     replaces the whole tag set)"
                 )));
             }
         }
