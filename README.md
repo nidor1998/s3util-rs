@@ -321,7 +321,7 @@ To make the message visible at the default `WarnLevel`, `--dry-run` automaticall
 AWS credentials are required. `s3util` supports all standard AWS credential mechanisms:
 - Environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
 - AWS credentials file (`~/.aws/credentials`)
-- AWS config file (`~/.aws/config`) with profiles
+- AWS config file (`~/.aws/config`) with profiles. `--source-profile` / `--target-profile` take the credentials, the region and the other settings of that profile (such as `endpoint_url`); an explicit `--source-endpoint-url` / `--target-endpoint-url` or `--source-region` / `--target-region` wins
 - IAM instance roles (EC2, ECS, Lambda)
 - SSO/federated authentication
 - Explicit `--source-*` / `--target-*` flags
@@ -788,6 +788,8 @@ When `--additional-checksum-algorithm` is set, S3 stores the chosen algorithm's 
 
 Directory buckets (`--x-s3` suffix) are automatically detected. Some S3 features behave differently on Express One Zone (for example, default additional-checksum handling); `--disable-express-one-zone-additional-checksum` overrides `s3util`'s default if your bucket policy demands it.
 
+With `--tagging`, `create-bucket` first checks with `HeadBucket` that the bucket does not exist yet, and exits 1 without creating or tagging anything if it does, or if the check cannot tell (for example, `HeadBucket` is denied because you lack `s3:ListBucket`). `PutBucketTagging` replaces the whole tag set, and in `us-east-1` `CreateBucket` succeeds for a bucket you already own, so without this check the tags of an existing bucket would be replaced. If the check cannot tell and you are sure the bucket does not exist yet, create it without `--tagging` and then run `put-bucket-tagging`. If the bucket might already exist, do not run `put-bucket-tagging` unless you mean to replace its tags. Use `put-bucket-tagging` to change the tags of an existing bucket. `--dry-run` skips only this tagging check: the `HeadBucket` check of `--if-not-exists` still runs, so a dry run with `--if-not-exists` still fails if `HeadBucket` is denied. With `--if-not-exists`, an existing bucket is still skipped with exit 0.
+
 `create-bucket` also accepts directory-bucket names. The zone ID is parsed from the name (`<base>--<zone-id>--x-s3`) and the appropriate `Location`/`Bucket` configuration is sent. The zone type is inferred from the zone-ID shape — at most one hyphen is treated as an Availability Zone (e.g. `apne1-az4`), two or more as a Local Zone (e.g. `usw2-lax1-az1`). The active region (`--target-region` / `AWS_REGION` / profile) must match the zone's region; otherwise S3 will reject the request.
 
 ### Account-level regional buckets
@@ -900,6 +902,8 @@ Use S3 server-side copy for S3→S3 transfers. Requires both endpoints to suppor
 ### --if-none-match
 
 Upload only if the target key does not already exist. This is an optimistic "create new object" primitive at the S3 level.
+
+The target must be `s3://`. With a local file or stdout as the target the option is rejected (exit 2); it does not protect an existing local file.
 
 ### --source-no-sign-request
 

@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `cp` and `mv` now reject `--if-none-match` when the target is a local file or stdout. The option is a
+  condition on the S3 write, so it was accepted and ignored there: an existing local file was overwritten, and
+  `mv` then deleted the source. `--metadata` with a non-S3 target, which was also ignored, is rejected as well.
+- An S3 path whose bucket part contains user info, a port, or a tab or newline is now rejected with an argument
+  error. Previously that part was dropped, so `s3://staging@prod-bucket/key` and `s3://prod-bucket:9000/key`
+  addressed `prod-bucket`. This applies to every subcommand, including `rm` and `delete-bucket`.
+- `--source-profile` / `--target-profile` now take every setting from the named profile, and read it from
+  `--aws-config-file` when given. Previously only the credentials and the region came from that profile:
+  `endpoint_url`, `use_fips_endpoint`, `use_dualstack_endpoint` and similar settings were read from the default
+  profile (or `AWS_PROFILE`) in `~/.aws/config`, so a request signed for one profile could be sent to another
+  profile's endpoint. An explicit `--source-endpoint-url` / `--target-endpoint-url` still wins.
+- `create-bucket --tagging` no longer replaces the tags of an existing bucket. In `us-east-1`, `CreateBucket`
+  succeeds for a bucket the caller already owns, and the following `PutBucketTagging` replaced its whole tag
+  set. The command now checks with `HeadBucket` first and exits 1 without creating or tagging anything when the
+  bucket exists, or when the check fails for another reason, such as a 403 for a caller without `s3:ListBucket`
+  (with `--if-not-exists` an existing bucket is still skipped with exit 0). This costs one extra request when
+  `--tagging` is given.
+- Unit tests compile again: two test fixtures in `upload_manager.rs` were missing a field.
+
 ## [1.12.1] - 2026-11-28
 
 ### Fixed

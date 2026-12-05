@@ -402,6 +402,44 @@ mod tests {
     }
 
     #[test]
+    fn if_none_match_requires_s3_target() {
+        for target in ["/tmp/dst", "-"] {
+            let result =
+                build_config_from_args(args_with_extra("s3://b/k", target, &["--if-none-match"]));
+            assert!(
+                result
+                    .unwrap_err()
+                    .contains("--if-none-match, target storage must be s3://"),
+                "target: {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn if_none_match_is_accepted_for_s3_target() {
+        let result = build_config_from_args(args_with_extra(
+            "/tmp/src",
+            "s3://b/k",
+            &["--if-none-match"],
+        ));
+        assert!(result.unwrap().if_none_match);
+    }
+
+    #[test]
+    fn metadata_requires_s3_target() {
+        let result = build_config_from_args(args_with_extra(
+            "s3://b/k",
+            "/tmp/dst",
+            &["--metadata", "key1=value1"],
+        ));
+        assert!(
+            result
+                .unwrap_err()
+                .contains("metadata related option, target storage must be s3://")
+        );
+    }
+
+    #[test]
     fn disable_content_md5_header_requires_s3_target() {
         let result = build_config_from_args(args_with_extra(
             "s3://b/k",
