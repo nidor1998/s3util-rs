@@ -5,7 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.12.2] - 2026-12-06
+
+Bug-fix release. We identified bugs using Claude (Anthropic), model Fable 5.2 (`claude-fable-5-2`), and fixed all
+the major ones.
 
 ### Fixed
 
@@ -26,7 +29,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bucket exists, or when the check fails for another reason, such as a 403 for a caller without `s3:ListBucket`
   (with `--if-not-exists` an existing bucket is still skipped with exit 0). This costs one extra request when
   `--tagging` is given.
-- Unit tests compile again: two test fixtures in `upload_manager.rs` were missing a field.
+- `--aws-config-file` and `--aws-shared-credentials-file` are now honored when no `--source-profile` /
+  `--target-profile` is given. Previously they were read only together with a profile: without one, the default
+  credential chain read `~/.aws/config` and `~/.aws/credentials`, so a request could be signed with the
+  credentials of the default profile there instead of those in the given file. When the credentials come from
+  the default chain, the region is now read from the given config file too. With `--source-access-key` /
+  `--target-access-key` or `--source-no-sign-request` / `--target-no-sign-request`, the given config file is
+  still not used for the region. Environment variables such as `AWS_ACCESS_KEY_ID` and `AWS_REGION` still take
+  precedence over both files.
+- Files downloaded by `cp` and `mv`, and the file written by `get-object-annotation`, no longer always end up
+  with mode `0600` on Unix. A new file now gets the mode any new file created in that directory gets (`0666`
+  reduced by the umask, or by the directory's default ACL). A file that is overwritten keeps its permission
+  bits, so a private file stays private and an executable stays executable, except for the setuid, setgid and
+  sticky bits, which are cleared. The new file is given the old file's group, and when that is not possible its
+  group bits are reduced to the old file's "other" bits. While the download is in progress the file stays
+  `0600`. POSIX ACLs are not copied. If the final mode cannot be applied (for example on a filesystem that
+  rejects `chmod`), a warning is logged and the file is kept as `0600`.
+  - With the common umask `022`, newly downloaded files are now readable by other users (`0644`). If you relied
+    on the old `0600`, set a stricter umask (e.g. `umask 077`) before running `s3util`.
+- `cp` and `mv` to S3 now reject an object that needs more than 10,000 parts at the configured
+  `--multipart-chunksize` before the upload starts (an S3 source is still looked up first), with an error that
+  names the smallest chunk size that fits. Previously the upload ran until S3 rejected part 10,001, after 10,000
+  parts had been sent. A stdin upload, whose size is not known in advance, now stops with an error at that point
+  instead of sending part 10,001, and reports it without waiting for a whole part from a producer that has
+  stalled.
+- When a part of a multipart upload (including stdin and `--auto-chunksize` uploads) or of a multipart download
+  fails, no further parts are started, and a stdin upload stops at once even while it is waiting for more input.
+  Previously the remaining parts were still sent or requested, so a failure early in a large transfer surfaced
+  only after the rest of the object had been transferred. Likewise, a cancellation (such as Ctrl-C) that arrives
+  while a part is waiting for a free upload slot no longer starts that part.
+- ETag and additional-checksum verification of a local file now reads the file in 1 MiB pieces. Previously it
+  loaded a whole part into memory at once (or the whole file, when it was smaller than `--multipart-threshold`),
+  so a large `--multipart-chunksize` or `--multipart-threshold` made verification use that much memory.
+- `cp` and `mv` from an Express One Zone directory bucket to a general purpose bucket are now verified with a
+  full-object `CRC64NVME` checksum, as copies to a directory bucket already were, so the target object is stored
+  with that checksum. Previously such a copy had nothing to verify with, because the ETag of an Express One
+  Zone object is not an MD5 digest, and every copy ended with a warning. `--additional-checksum-algorithm` still
+  selects another algorithm, and `--disable-express-one-zone-additional-checksum` turns this off. As with any S3
+  source, the comparison needs a checksum of the same algorithm on the source object: when it has none, the
+  comparison is skipped with a warning.
+- S3-to-S3 `cp` and `mv` between a general purpose bucket and an Express One Zone directory bucket no longer
+  request the source object's storage class for the target. A general purpose bucket rejects `EXPRESS_ONEZONE`
+  and a directory bucket rejects the general purpose classes (such as `STANDARD_IA`), so these copies failed
+  unless `--storage-class` was given. The target bucket's default class is now used. Between buckets of the same
+  type the source's class is still kept, and `--storage-class` still takes precedence.
+- Access point ARNs of every AWS partition (`arn:aws-cn:`, `arn:aws-us-gov:`, ...) and of S3 on Outposts
+  (`arn:aws:s3-outposts:<region>:<account>:outpost/<outpost-id>/accesspoint/<name>`) are now accepted as the
+  bucket of an S3 path. Previously only `arn:aws:s3:` ARNs were recognized, and the others were rejected as
+  invalid paths.
+- `--server-side-copy` from an access point given as an ARN now sends the copy source as
+  `<access point ARN>/object/<key>`, the form S3 requires. Previously the `/object` part was missing, so S3
+  rejected the copy. For S3 on Outposts the object is addressed through the outpost
+  (`...:outpost/<outpost-id>/object/<key>`).
+
+### Changed
+
+- aws-sdk-s3 `v1.161.0 -> v1.163.0`
+- Updated other dependencies
 
 ## [1.12.1] - 2026-11-28
 
