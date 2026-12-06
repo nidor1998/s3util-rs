@@ -32,9 +32,11 @@ the major ones.
 - `--aws-config-file` and `--aws-shared-credentials-file` are now honored when no `--source-profile` /
   `--target-profile` is given. Previously they were read only together with a profile: without one, the default
   credential chain read `~/.aws/config` and `~/.aws/credentials`, so a request could be signed with the
-  credentials of the default profile there instead of those in the given file. The region is now read from the
-  given config file in that case too. Environment variables such as `AWS_ACCESS_KEY_ID` and `AWS_REGION` still
-  take precedence over both files.
+  credentials of the default profile there instead of those in the given file. When the credentials come from
+  the default chain, the region is now read from the given config file too. With `--source-access-key` /
+  `--target-access-key` or `--source-no-sign-request` / `--target-no-sign-request`, the given config file is
+  still not used for the region. Environment variables such as `AWS_ACCESS_KEY_ID` and `AWS_REGION` still take
+  precedence over both files.
 - Files downloaded by `cp` and `mv`, and the file written by `get-object-annotation`, no longer always end up
   with mode `0600` on Unix. A new file now gets the mode any new file created in that directory gets (`0666`
   reduced by the umask, or by the directory's default ACL). A file that is overwritten keeps its permission
@@ -46,10 +48,11 @@ the major ones.
   - With the common umask `022`, newly downloaded files are now readable by other users (`0644`). If you relied
     on the old `0600`, set a stricter umask (e.g. `umask 077`) before running `s3util`.
 - `cp` and `mv` to S3 now reject an object that needs more than 10,000 parts at the configured
-  `--multipart-chunksize` before sending any request, with an error that names the smallest chunk size that
-  fits. Previously the upload ran until S3 rejected part 10,001, after 10,000 parts had been sent. A stdin
-  upload, whose size is not known in advance, now stops with an error at that point instead of sending part
-  10,001, and reports it without waiting for a whole part from a producer that has stalled.
+  `--multipart-chunksize` before the upload starts (an S3 source is still looked up first), with an error that
+  names the smallest chunk size that fits. Previously the upload ran until S3 rejected part 10,001, after 10,000
+  parts had been sent. A stdin upload, whose size is not known in advance, now stops with an error at that point
+  instead of sending part 10,001, and reports it without waiting for a whole part from a producer that has
+  stalled.
 - When a part of a multipart upload (including stdin and `--auto-chunksize` uploads) or of a multipart download
   fails, no further parts are started, and a stdin upload stops at once even while it is waiting for more input.
   Previously the remaining parts were still sent or requested, so a failure early in a large transfer surfaced
@@ -62,7 +65,9 @@ the major ones.
   full-object `CRC64NVME` checksum, as copies to a directory bucket already were, so the target object is stored
   with that checksum. Previously such a copy had nothing to verify with, because the ETag of an Express One
   Zone object is not an MD5 digest, and every copy ended with a warning. `--additional-checksum-algorithm` still
-  selects another algorithm, and `--disable-express-one-zone-additional-checksum` turns this off.
+  selects another algorithm, and `--disable-express-one-zone-additional-checksum` turns this off. As with any S3
+  source, the comparison needs a checksum of the same algorithm on the source object: when it has none, the
+  comparison is skipped with a warning.
 - S3-to-S3 `cp` and `mv` between a general purpose bucket and an Express One Zone directory bucket no longer
   request the source object's storage class for the target. A general purpose bucket rejects `EXPRESS_ONEZONE`
   and a directory bucket rejects the general purpose classes (such as `STANDARD_IA`), so these copies failed
