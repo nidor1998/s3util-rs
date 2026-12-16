@@ -1105,44 +1105,32 @@ For a person deciding whether to use it: on Amazon S3, with default settings, fo
 
 ### AI assessment of safety and correctness (by Codex)
 
+**Reliability conclusion.** The evidence supports using s3util for routine copies when you keep the original and check the result. I would not rely on it alone to protect the only copy of a file. A move can delete a newer file that took the original’s place, and a verification warning can leave a questionable copy at the destination.
+
 <details>
-<summary>Click to expand the full assessment</summary>
+<summary>Review scope, test results and failure cases</summary>
 
-Assessed from scratch on **2026-09-13**, against source revision `16ffe39881ab48f459d6b548bc34d37e9c28d0d3`. **LLM: OpenAI Codex; Model: GPT-5 family (exact model identifier unavailable in this session); Effort: not exposed by this session.** No previous or other AI assessment was used as a reference.
+#### What was checked
 
-The review covered the complete production implementation: CLI dispatch and every command, argument/configuration validation, credentials and client construction, JSON input/output, local and S3 storage, all transfer directions, multipart uploads/downloads, checksums, annotations, cancellation, progress, tracing, shared types, and `build.rs`. The repository inventory contains 166 Rust files under `src/` (including test code), 120 under `tests/`, and the build script. Test results and the supplied coverage reports supplement the source review; coverage was not used to select which implementation modules to assess.
+The review covered all 296 tracked Rust files at revision `f9bba44` (version 1.12.2) on 2026-12-17. That includes 173 files under `src/`, 122 under `tests/` and `build.rs`. Repository-wide static checks included Clippy with all targets, all features and `e2e_test` enabled. The local test suite passed outside the sandbox with `cargo test --all-features --locked --offline`. That command excludes the live AWS end-to-end tests. Those tests were not rerun for this review.
 
-#### Verification performed
+The supplied `lcov.info` combines unit and end-to-end execution. Summing the file summaries across its 168 source records gives these results.
 
-- `cargo test --locked --offline --all-features --all-targets`: **2,089 passed, 0 failed, 0 ignored** on `aarch64-apple-darwin`, using Rust 1.98.1. The successful run allowed local test-server sockets; the initial sandboxed run could not bind them.
-- `cargo clippy --locked --offline --all-features --all-targets -- -D warnings`: **passed**.
-- Independently reproduced the metadata validation issue below with a dry-run command; it exited successfully without transferring data.
-- Reconciled the existing `lcov.info` and `llvm-cov-report.txt`: their line and function totals agree. These reports were inspected, not regenerated in this assessment.
+| Measure | Exercised | Reported total | Coverage |
+| --- | ---: | ---: | ---: |
+| Lines (`LH/LF`) | 42,344 | 42,994 | 98.49% |
+| Functions (`FNH/FNF`) | 4,336 | 4,464 | 97.13% |
 
-| Coverage measure | Covered / total | Coverage |
-|---|---:|---:|
-| Lines | 36,673 / 37,189 | 98.61% |
-| Functions | 3,644 / 3,790 | 96.15% |
-| Regions | 51,899 / 53,100 | 97.74% |
-| Branches | No branch records | Not measured |
+The report includes test code within `src/`. Its individual line entries (`DA`) count 40,284 executed lines out of 40,652, which differs from the summary totals above. It provides no separate rates for the two suites and no branch coverage. For example, the cancellation return at [upload_manager.rs line 1118](src/storage/s3/upload_manager.rs#L1118) has zero recorded executions. Coverage measures which code ran. It cannot tell users how often a transfer will succeed or whether every result was correct.
 
-The reports include inline test code and do not establish production-only coverage or prove that the reports were generated from this exact revision. `--all-features` does not enable the separate `cfg(e2e_test)` cloud suite: those binaries ran zero tests. Live S3 behavior, other operating systems, and a fresh dependency-advisory audit were not validated by this run.
+#### What happens when something goes wrong
 
-#### Safety and correctness assessment
+- **Downloading a file.** [Local storage](src/storage/local/mod.rs) writes to a temporary file. When a whole-object checksum is checked and fails, the download stops before replacing the destination. A mismatch in a checksum assembled from multiple parts can instead produce a warning and leave the new file in place. [`cp`](src/bin/s3util/cli/cp.rs) reports that warning with exit code 3. When [streaming to standard output](src/transfer/s3_to_stdio.rs), another program may already have consumed the bytes before the final check.
+- **Moving a file.** [`mv`](src/bin/s3util/cli/mv.rs) copies first and deletes separately. A copy error, cancellation observed before deletion or a verification warning normally prevents deletion. `--no-fail-on-verify-error` allows deletion after a warning. If deletion fails, the destination copy can remain even though the command reports failure.
+- **Concurrent changes.** A move uses the requested or captured S3 version ID when available. Without one, [S3 deletion](src/storage/s3/mod.rs) targets the key alone. Local deletion uses the file path. If another process replaces an unversioned object or local file between copying and deletion, the move can delete the replacement. Likewise, `cp --skip-existing` checks the destination before copying. Another writer can create it after that check.
+- **Deleting objects and changing permissions.** [`rm`](src/bin/s3util/cli/rm.rs) requests deletion directly, without making a copy. [`put-bucket-policy`](src/bin/s3util/cli/put_bucket_policy.rs) reads the policy text and sends it without parsing it. A successful dry run skips that request, so it cannot establish whether S3 will accept the policy or whether it grants the intended access.
 
-The implementation has substantial defensive behavior. CLI validation rejects many incompatible transfer, encryption, credential, and checksum options. Downloads use temporary files before publishing the destination. Multipart paths check sizes and integrity, and parallel stdout delivery preserves ordering with bounded coordination. Versioned S3 transfers retain the captured source version. `mv` checks cancellation, transfer errors, and verification warnings before deleting the source, and rejects ordinary same-object moves. Secret wrapper types redact sensitive debug output and zeroize their owned values. No production `unsafe` block was found; this does not audit unsafe code inside dependencies.
-
-The following limitations materially constrain the reliability conclusion:
-
-- **Concurrent modification can make `mv` delete uncopied data.** The [move decision](src/bin/s3util/cli/mv.rs) deletes a local pathname or an unversioned S3 key after copying, without an identity/ETag precondition on deletion. A replacement written between the copy and deletion can therefore be removed. Captured S3 version IDs protect versioned transfers, but local/unversioned moves are not transactional. The self-move guard also compares endpoint strings, so different aliases for the same service can bypass that guard.
-- **Verification failure does not guarantee an unchanged destination.** [Local verification](src/storage/local/mod.rs) classifies some ETag/composite-checksum mismatches as warnings and subsequently persists the temporary file. S3 verification can run after PUT or multipart completion has committed the object. Stdout verification necessarily follows emitted bytes. The default warning/error status and `mv` source-preservation gates matter, but they cannot retract committed data; `--no-fail-on-verify-error` explicitly weakens the move safeguard. Some unsupported or unavailable verification cases only log that verification was skipped, so exit zero does not universally mean integrity was independently verified.
-- **Cancellation and multipart cleanup are best effort.** In [multipart upload handling](src/storage/s3/upload_manager.rs), early propagation of a worker failure drops remaining spawned-task handles without consistently aborting and joining every worker before aborting the upload. Requests can remain in flight; some stream cleanup errors are discarded. The [stdin probe](src/transfer/stdio_to_s3.rs) awaits input without selecting on cancellation, and other I/O waits can also delay shutdown. Prompt termination and complete cleanup are not guaranteed for stalled inputs or interrupted remote operations.
-- **Memory use is configuration- and object-dependent.** Buffered transfers, stdin probing, checksum generation, and multipart workers allocate buffers based on object size, thresholds, or part size. Large allowed settings and concurrency can exhaust memory; there is no aggregate memory budget. Public library configuration and malformed service responses also encounter unchecked assumptions and `unwrap` paths that CLI validation alone cannot eliminate.
-- **S3-only metadata validation is incomplete.** `CommonTransferArgs::check_metadata_conflict` in [argument validation](src/config/args/common.rs) omits `metadata`. Consequently, `s3util cp s3://example-bucket/key /tmp/s3util-codex-assessment.out --metadata key=value --dry-run --source-no-sign-request` succeeds, although the local storage implementation does not apply that metadata. The dry run confirms acceptance; the discarded option follows from the storage implementation.
-
-Bucket configuration, tagging, and annotation operations also depend on service-side semantic validation and can make partial changes across multiple requests. Local JSON validation and dry runs do not prove remote acceptance or provide rollback.
-
-The source and passing local checks support confidence in ordinary transfers with stable sources, appropriate resource settings, and careful handling of exit status. They do **not** establish transactional moves, universal integrity verification, bounded shutdown under stalled I/O, or defect-free behavior. The concurrent-delete and post-commit-verification limitations are more consequential than the high coverage percentage suggests.
+For irreplaceable data, keep a recoverable original, prevent other writers from changing the source during a move, and verify the destination independently before deleting the original.
 
 </details>
 
