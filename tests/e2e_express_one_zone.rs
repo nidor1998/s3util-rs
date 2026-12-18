@@ -534,4 +534,171 @@ mod tests {
         helper.delete_directory_bucket_with_cascade(&bucket).await;
         let _ = std::fs::remove_dir_all(&local_dir);
     }
+
+    // ------------------------------------------------------------------
+    // Access point for a directory bucket (`<name>--<zone-id>--xa-s3`)
+    //
+    // The objects behind it are Express One Zone objects: their ETag is not an
+    // MD5 digest. The access point used to be handled as a general purpose
+    // bucket, so a good upload failed with "e_tag mismatch. file in the target
+    // storage may be corrupted." and no CRC64NVME verification was done.
+    //
+    // An access point cannot be created with the S3 API these tests use, so
+    // its name is read from `S3UTIL_E2E_DIRECTORY_BUCKET_ACCESS_POINT` and the
+    // tests are skipped when it is not set. Each test removes the object it
+    // wrote; the access point and its bucket are left as they are.
+    // ------------------------------------------------------------------
+
+    fn directory_bucket_access_point(test_name: &str) -> Option<String> {
+        let Ok(access_point) = std::env::var("S3UTIL_E2E_DIRECTORY_BUCKET_ACCESS_POINT") else {
+            eprintln!("skipping {test_name}: S3UTIL_E2E_DIRECTORY_BUCKET_ACCESS_POINT is not set");
+            return None;
+        };
+        assert!(
+            access_point.ends_with("--xa-s3"),
+            "S3UTIL_E2E_DIRECTORY_BUCKET_ACCESS_POINT must be the name of an access point \
+             for a directory bucket (<name>--<zone-id>--xa-s3): {access_point}"
+        );
+        Some(access_point)
+    }
+
+    #[tokio::test]
+    async fn local_to_express_one_zone_access_point_basic() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let Some(access_point) =
+            directory_bucket_access_point("local_to_express_one_zone_access_point_basic")
+        else {
+            return;
+        };
+        let helper = TestHelper::new().await;
+
+        let local_dir = TestHelper::create_temp_dir();
+        let test_file = TestHelper::create_test_file(
+            &local_dir,
+            "express_ap.txt",
+            b"express one zone access point test",
+        );
+
+        let key = format!("s3util-e2e-{}-express_ap.txt", Uuid::new_v4());
+        let target = format!("s3://{access_point}/{key}");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--target-profile",
+                "s3util-e2e-test",
+                test_file.to_str().unwrap(),
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_complete, 1);
+        assert_eq!(stats.sync_error, 0);
+        assert_eq!(stats.sync_warning, 0);
+        assert_eq!(stats.e_tag_verified, 0);
+        assert_eq!(stats.checksum_verified, 1);
+
+        helper.delete_object(&access_point, &key, None).await;
+        let _ = std::fs::remove_dir_all(&local_dir);
+    }
+
+    #[tokio::test]
+    async fn local_to_express_one_zone_access_point_multipart() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let Some(access_point) =
+            directory_bucket_access_point("local_to_express_one_zone_access_point_multipart")
+        else {
+            return;
+        };
+        let helper = TestHelper::new().await;
+
+        let local_dir = TestHelper::create_temp_dir();
+        let test_file =
+            TestHelper::create_sized_file(&local_dir, "express_ap_large.bin", 9 * 1024 * 1024);
+
+        let key = format!("s3util-e2e-{}-express_ap_large.bin", Uuid::new_v4());
+        let target = format!("s3://{access_point}/{key}");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--target-profile",
+                "s3util-e2e-test",
+                test_file.to_str().unwrap(),
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_complete, 1);
+        assert_eq!(stats.sync_error, 0);
+        assert_eq!(stats.sync_warning, 0);
+        assert_eq!(stats.e_tag_verified, 0);
+        assert_eq!(stats.checksum_verified, 1);
+
+        helper.delete_object(&access_point, &key, None).await;
+        let _ = std::fs::remove_dir_all(&local_dir);
+    }
+
+    #[tokio::test]
+    async fn express_one_zone_access_point_to_local() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let Some(access_point) =
+            directory_bucket_access_point("express_one_zone_access_point_to_local")
+        else {
+            return;
+        };
+        let helper = TestHelper::new().await;
+
+        // Upload first
+        let local_dir = TestHelper::create_temp_dir();
+        let upload_file = TestHelper::create_test_file(
+            &local_dir,
+            "upload.txt",
+            b"express access point download test",
+        );
+        let key = format!("s3util-e2e-{}-download_test.txt", Uuid::new_v4());
+        let s3_path = format!("s3://{access_point}/{key}");
+        let upload_stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--target-profile",
+                "s3util-e2e-test",
+                upload_file.to_str().unwrap(),
+                &s3_path,
+            ])
+            .await;
+        assert_eq!(upload_stats.sync_complete, 1);
+        assert_eq!(upload_stats.sync_error, 0);
+        assert_eq!(upload_stats.e_tag_verified, 0);
+        assert_eq!(upload_stats.checksum_verified, 1);
+
+        // Download
+        let download_file = local_dir.join("downloaded.txt");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--source-profile",
+                "s3util-e2e-test",
+                &s3_path,
+                download_file.to_str().unwrap(),
+            ])
+            .await;
+
+        assert_eq!(stats.sync_complete, 1);
+        assert_eq!(stats.sync_error, 0);
+        assert_eq!(stats.sync_warning, 0);
+        assert_eq!(stats.e_tag_verified, 0);
+        assert_eq!(stats.checksum_verified, 1);
+
+        let content = std::fs::read(&download_file).unwrap();
+        assert_eq!(content, b"express access point download test");
+
+        helper.delete_object(&access_point, &key, None).await;
+        let _ = std::fs::remove_dir_all(&local_dir);
+    }
 }
