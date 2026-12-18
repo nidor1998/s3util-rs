@@ -330,6 +330,22 @@ impl TestHelper {
             .unwrap();
     }
 
+    /// Turn `bucket` into a Requester Pays bucket.
+    pub async fn enable_requester_pays(&self, bucket: &str) {
+        let configuration = aws_sdk_s3::types::RequestPaymentConfiguration::builder()
+            .payer(aws_sdk_s3::types::Payer::Requester)
+            .build()
+            .unwrap();
+
+        self.client
+            .put_bucket_request_payment()
+            .bucket(bucket)
+            .request_payment_configuration(configuration)
+            .send()
+            .await
+            .unwrap();
+    }
+
     pub async fn is_bucket_exist(&self, bucket: &str) -> bool {
         let head_bucket_result = self.client.head_bucket().bucket(bucket).send().await;
         if head_bucket_result.is_ok() {

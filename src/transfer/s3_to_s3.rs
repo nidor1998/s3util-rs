@@ -467,9 +467,9 @@ async fn sync_object_annotations(
     Ok(need_modify)
 }
 
-/// Directory-bucket access points (`--xa-s3`) are Express One Zone too, but
-/// the storage-level Express check (which also drives checksum defaults) only
-/// knows bucket names. Neither has an object-tagging API.
+/// Directory-bucket access points (`--xa-s3`) are Express One Zone too, and
+/// have no object-tagging API either. The storage-level Express check knows
+/// them as well; the configured source is checked here in addition.
 const EXPRESS_ONEZONE_ACCESS_POINT_SUFFIX: &str = "--xa-s3";
 
 fn source_has_no_tagging_api(config: &Config, source: &Storage) -> bool {

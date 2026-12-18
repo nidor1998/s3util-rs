@@ -5867,4 +5867,379 @@ mod tests {
         );
         assert_eq!(bytes, b"data", "copied object body must match the source");
     }
+
+    // ------------------------------------------------------------------
+    // --auto-chunksize with an additional checksum the source does not have
+    // ------------------------------------------------------------------
+
+    /// A single-part source larger than the chunk size, stored without a
+    /// SHA256 checksum, copied with `--auto-chunksize` and SHA256 requested.
+    ///
+    /// The source has one part, so the first GET covers the whole object and
+    /// the target must be written as one part too. It used to be split into
+    /// 8 MiB parts while part 1 was still counted at the full 9 MiB, and the
+    /// copy failed with "multipart upload size mismatch".
+    #[tokio::test]
+    async fn s3_to_s3_auto_chunksize_single_part_source_without_requested_checksum() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let helper = TestHelper::new().await;
+        let bucket1 = TestHelper::generate_bucket_name();
+        let bucket2 = TestHelper::generate_bucket_name();
+        helper.create_bucket(&bucket1, REGION).await;
+        helper.create_bucket(&bucket2, REGION).await;
+
+        let key = "auto_chunk_no_sha256.bin";
+        helper
+            .put_sized_object(&bucket1, key, 9 * 1024 * 1024)
+            .await;
+
+        let source = format!("s3://{bucket1}/{key}");
+        let target = format!("s3://{bucket2}/{key}");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--source-profile",
+                "s3util-e2e-test",
+                "--target-profile",
+                "s3util-e2e-test",
+                "--auto-chunksize",
+                "--enable-additional-checksum",
+                "--additional-checksum-algorithm",
+                "SHA256",
+                &source,
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_complete, 1);
+        assert_eq!(stats.sync_error, 0);
+        // The source has no SHA256 checksum to compare the target's with.
+        assert_eq!(stats.sync_warning, 1);
+        assert_eq!(stats.e_tag_verified, 1);
+        assert_eq!(stats.checksum_verified, 0);
+
+        // One part: a plain MD5 ETag and a whole-object SHA256.
+        helper
+            .verify_uploaded_object_etag_value(&bucket2, key, ETAG_9M_ZEROS_NO_CHUNK)
+            .await;
+        let head = helper.head_object(&bucket2, key, None).await;
+        assert_eq!(head.content_length().unwrap(), 9 * 1024 * 1024);
+        assert_eq!(
+            TestHelper::head_additional_checksum(&head, "SHA256"),
+            Some(TestHelper::compute_additional_checksum(
+                "SHA256",
+                &vec![0_u8; 9 * 1024 * 1024]
+            ))
+        );
+        let bytes = helper.get_object_bytes(&bucket2, key, None).await;
+        assert_eq!(TestHelper::get_sha256_from_bytes(&bytes), SHA256_9M_ZEROS);
+
+        helper.delete_bucket_with_cascade(&bucket1).await;
+        helper.delete_bucket_with_cascade(&bucket2).await;
+    }
+
+    /// The same source and options with `--server-side-copy`: one CopyObject
+    /// instead of UploadPartCopy requests accounted at the wrong size.
+    #[tokio::test]
+    async fn s3_to_s3_server_side_copy_auto_chunksize_single_part_source_without_requested_checksum()
+     {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let helper = TestHelper::new().await;
+        let bucket1 = TestHelper::generate_bucket_name();
+        let bucket2 = TestHelper::generate_bucket_name();
+        helper.create_bucket(&bucket1, REGION).await;
+        helper.create_bucket(&bucket2, REGION).await;
+
+        let key = "ssc_auto_chunk_no_sha256.bin";
+        helper
+            .put_sized_object(&bucket1, key, 9 * 1024 * 1024)
+            .await;
+
+        let source = format!("s3://{bucket1}/{key}");
+        let target = format!("s3://{bucket2}/{key}");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--source-profile",
+                "s3util-e2e-test",
+                "--target-profile",
+                "s3util-e2e-test",
+                "--server-side-copy",
+                "--auto-chunksize",
+                "--enable-additional-checksum",
+                "--additional-checksum-algorithm",
+                "SHA256",
+                &source,
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_complete, 1);
+        assert_eq!(stats.sync_error, 0);
+        // The source has no SHA256 checksum to compare the target's with.
+        assert_eq!(stats.sync_warning, 1);
+        assert_eq!(stats.e_tag_verified, 1);
+        assert_eq!(stats.checksum_verified, 0);
+
+        // One CopyObject keeps the single-part ETag.
+        helper
+            .verify_uploaded_object_etag_value(&bucket2, key, ETAG_9M_ZEROS_NO_CHUNK)
+            .await;
+        let bytes = helper.get_object_bytes(&bucket2, key, None).await;
+        assert_eq!(TestHelper::get_sha256_from_bytes(&bytes), SHA256_9M_ZEROS);
+
+        helper.delete_bucket_with_cascade(&bucket1).await;
+        helper.delete_bucket_with_cascade(&bucket2).await;
+    }
+
+    // ------------------------------------------------------------------
+    // --server-side-copy from a Requester Pays bucket
+    //
+    // CopyObject and UploadPartCopy are sent to the target, but S3 reads the
+    // source on their behalf, so they must carry `x-amz-request-payer` when
+    // `--source-request-payer` is given. They used to carry only the target's
+    // setting, and a Requester Pays source answered 403.
+    // ------------------------------------------------------------------
+
+    /// CopyObject from a real Requester Pays bucket.
+    ///
+    /// Limitation: the owner of a Requester Pays bucket is never refused, and
+    /// the buckets here belong to the account that runs the test. So this
+    /// shows that S3 accepts the copy with the header, not that the header is
+    /// required; see the `another_accounts_requester_pays` tests for that.
+    #[tokio::test]
+    async fn s3_to_s3_server_side_copy_from_requester_pays_bucket() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let helper = TestHelper::new().await;
+        let bucket1 = TestHelper::generate_bucket_name();
+        let bucket2 = TestHelper::generate_bucket_name();
+        helper.create_bucket(&bucket1, REGION).await;
+        helper.create_bucket(&bucket2, REGION).await;
+        helper.enable_requester_pays(&bucket1).await;
+
+        helper
+            .put_object(&bucket1, "ssc_rp.txt", b"requester pays copy".to_vec())
+            .await;
+
+        let source = format!("s3://{bucket1}/ssc_rp.txt");
+        let target = format!("s3://{bucket2}/ssc_rp.txt");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--source-profile",
+                "s3util-e2e-test",
+                "--target-profile",
+                "s3util-e2e-test",
+                "--server-side-copy",
+                "--source-request-payer",
+                &source,
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_complete, 1);
+        assert_eq!(stats.sync_error, 0);
+        assert_eq!(stats.sync_warning, 0);
+        assert_eq!(stats.e_tag_verified, 1);
+        assert_eq!(stats.checksum_verified, 0);
+        helper
+            .verify_object_content_md5(&bucket2, "ssc_rp.txt", b"requester pays copy")
+            .await;
+
+        helper.delete_bucket_with_cascade(&bucket1).await;
+        helper.delete_bucket_with_cascade(&bucket2).await;
+    }
+
+    /// UploadPartCopy (8 MiB + 1 MiB) from a real Requester Pays bucket. The
+    /// same limitation applies as for the CopyObject test above.
+    #[tokio::test]
+    async fn s3_to_s3_server_side_copy_multipart_from_requester_pays_bucket() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let helper = TestHelper::new().await;
+        let bucket1 = TestHelper::generate_bucket_name();
+        let bucket2 = TestHelper::generate_bucket_name();
+        helper.create_bucket(&bucket1, REGION).await;
+        helper.create_bucket(&bucket2, REGION).await;
+        helper.enable_requester_pays(&bucket1).await;
+
+        helper
+            .put_sized_object(&bucket1, "ssc_rp_large.bin", 9 * 1024 * 1024)
+            .await;
+
+        let source = format!("s3://{bucket1}/ssc_rp_large.bin");
+        let target = format!("s3://{bucket2}/ssc_rp_large.bin");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--source-profile",
+                "s3util-e2e-test",
+                "--target-profile",
+                "s3util-e2e-test",
+                "--server-side-copy",
+                "--source-request-payer",
+                &source,
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_complete, 1);
+        assert_eq!(stats.sync_error, 0);
+        // The single-part source becomes a 2-part target: the ETags differ.
+        assert_eq!(stats.sync_warning, 1);
+        assert_eq!(stats.e_tag_verified, 0);
+        assert_eq!(stats.checksum_verified, 0);
+
+        // Two parts, so the copy went through UploadPartCopy.
+        let head = helper.head_object(&bucket2, "ssc_rp_large.bin", None).await;
+        assert_eq!(head.content_length().unwrap(), 9 * 1024 * 1024);
+        assert!(
+            head.e_tag().unwrap().ends_with("-2\""),
+            "expected a 2-part multipart ETag: {:?}",
+            head.e_tag()
+        );
+        let bytes = helper
+            .get_object_bytes(&bucket2, "ssc_rp_large.bin", None)
+            .await;
+        assert_eq!(TestHelper::get_sha256_from_bytes(&bytes), SHA256_9M_ZEROS);
+
+        helper.delete_bucket_with_cascade(&bucket1).await;
+        helper.delete_bucket_with_cascade(&bucket2).await;
+    }
+
+    /// The object named by `S3UTIL_E2E_REQUESTER_PAYS_OBJECT`
+    /// (`s3://<bucket>/<key>`) and the region of its bucket
+    /// (`S3UTIL_E2E_REQUESTER_PAYS_REGION`, default `REGION`). The bucket must
+    /// be a Requester Pays bucket of another AWS account whose objects the e2e
+    /// profile may read: only then does S3 refuse a copy that lacks the
+    /// header. `None`, with a note, when the variable is not set.
+    fn another_accounts_requester_pays_object(test_name: &str) -> Option<(String, String)> {
+        let Ok(object) = std::env::var("S3UTIL_E2E_REQUESTER_PAYS_OBJECT") else {
+            eprintln!("skipping {test_name}: S3UTIL_E2E_REQUESTER_PAYS_OBJECT is not set");
+            return None;
+        };
+        let region = std::env::var("S3UTIL_E2E_REQUESTER_PAYS_REGION")
+            .unwrap_or_else(|_| REGION.to_string());
+        Some((object, region))
+    }
+
+    /// Server-side copy from another account's Requester Pays bucket with only
+    /// `--source-request-payer`: the case that answered 403.
+    ///
+    /// Whether this is a CopyObject or UploadPartCopy requests depends on the
+    /// object's size (multipart from 8 MiB). ETag verification is not asserted:
+    /// it depends on how the object was uploaded.
+    #[tokio::test]
+    async fn s3_to_s3_server_side_copy_from_another_accounts_requester_pays_bucket() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let Some((source, source_region)) = another_accounts_requester_pays_object(
+            "s3_to_s3_server_side_copy_from_another_accounts_requester_pays_bucket",
+        ) else {
+            return;
+        };
+
+        let helper = TestHelper::new().await;
+        let bucket2 = TestHelper::generate_bucket_name();
+        helper.create_bucket(&bucket2, REGION).await;
+
+        let target = format!("s3://{bucket2}/requester_pays_copy");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--source-profile",
+                "s3util-e2e-test",
+                "--source-region",
+                &source_region,
+                "--target-profile",
+                "s3util-e2e-test",
+                "--server-side-copy",
+                "--source-request-payer",
+                // Reading the tags of someone else's object is rarely allowed.
+                "--disable-tagging",
+                &source,
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_error, 0);
+        assert_eq!(stats.sync_complete, 1);
+        assert!(
+            helper
+                .is_object_exist(&bucket2, "requester_pays_copy", None)
+                .await
+        );
+
+        helper.delete_bucket_with_cascade(&bucket2).await;
+    }
+
+    /// The same copy forced onto UploadPartCopy with 5 MiB parts. The object
+    /// must be at least 5 MiB for that; a smaller one is copied with a single
+    /// CopyObject again, which is reported and not treated as a failure.
+    #[tokio::test]
+    async fn s3_to_s3_server_side_copy_multipart_from_another_accounts_requester_pays_bucket() {
+        TestHelper::init_dummy_tracing_subscriber();
+
+        let Some((source, source_region)) = another_accounts_requester_pays_object(
+            "s3_to_s3_server_side_copy_multipart_from_another_accounts_requester_pays_bucket",
+        ) else {
+            return;
+        };
+
+        let helper = TestHelper::new().await;
+        let bucket2 = TestHelper::generate_bucket_name();
+        helper.create_bucket(&bucket2, REGION).await;
+
+        let target = format!("s3://{bucket2}/requester_pays_copy_multipart");
+        let stats = helper
+            .cp_test_data(vec![
+                "s3util",
+                "cp",
+                "--source-profile",
+                "s3util-e2e-test",
+                "--source-region",
+                &source_region,
+                "--target-profile",
+                "s3util-e2e-test",
+                "--server-side-copy",
+                "--source-request-payer",
+                "--disable-tagging",
+                "--multipart-threshold",
+                "5MiB",
+                "--multipart-chunksize",
+                "5MiB",
+                &source,
+                &target,
+            ])
+            .await;
+
+        assert_eq!(stats.sync_error, 0);
+        assert_eq!(stats.sync_complete, 1);
+
+        let head = helper
+            .head_object(&bucket2, "requester_pays_copy_multipart", None)
+            .await;
+        if head.content_length().unwrap() >= 5 * 1024 * 1024 {
+            assert!(
+                head.e_tag().unwrap().contains('-'),
+                "an object of 5 MiB or more must have been copied with UploadPartCopy: {:?}",
+                head.e_tag()
+            );
+        } else {
+            eprintln!(
+                "S3UTIL_E2E_REQUESTER_PAYS_OBJECT is smaller than 5 MiB: \
+                 UploadPartCopy was not exercised"
+            );
+        }
+
+        helper.delete_bucket_with_cascade(&bucket2).await;
+    }
 }

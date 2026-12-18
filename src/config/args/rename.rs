@@ -290,7 +290,7 @@ impl RenameArgs {
     pub fn validate(&self) -> Result<(), String> {
         let (src_bucket, _) = self.source_bucket_key()?;
         let (dst_bucket, _) = self.target_bucket_key()?;
-        if !super::is_express_onezone_storage(&src_bucket) {
+        if !super::is_directory_bucket(&src_bucket) {
             return Err(NOT_EXPRESS_ONEZONE.to_string());
         }
         if src_bucket != dst_bucket {
@@ -492,6 +492,19 @@ mod tests {
             "s3://my-bucket--apne1-az4--x-s3/dst-key",
         ]);
         assert!(a.validate().is_ok());
+    }
+
+    /// RenameObject is not among the operations an access point for a
+    /// directory bucket (`--xa-s3`) offers, so `rename` takes the bucket only.
+    #[test]
+    fn validate_rejects_directory_bucket_access_point() {
+        let a = parse(&[
+            "test",
+            "rename",
+            "s3://myap--apne1-az4--xa-s3/src-key",
+            "s3://myap--apne1-az4--xa-s3/dst-key",
+        ]);
+        assert_eq!(a.validate().unwrap_err(), NOT_EXPRESS_ONEZONE);
     }
 
     #[test]

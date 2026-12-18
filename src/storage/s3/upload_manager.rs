@@ -1157,6 +1157,7 @@ impl UploadManager {
             let express_onezone_storage = self.express_onezone_storage;
             let disable_content_md5_header = self.config.disable_content_md5_header;
             let request_payer = self.request_payer.clone();
+            let copy_request_payer = self.copy_request_payer();
             let server_side_copy = self.config.server_side_copy;
             let source_e_tag = first_chunk_e_tag.clone();
             let rate_limit_bandwidth = self.source.get_rate_limit_bandwidth();
@@ -1365,7 +1366,7 @@ impl UploadManager {
                         // Fails the part with 412 if an unversioned source was
                         // overwritten after the first HEAD.
                         .set_copy_source_if_match(source_e_tag)
-                        .set_request_payer(request_payer)
+                        .set_request_payer(copy_request_payer)
                         .set_copy_source_range(Some(range))
                         .bucket(&target_bucket)
                         .key(&target_key)
@@ -1963,6 +1964,7 @@ impl UploadManager {
             let express_onezone_storage = self.express_onezone_storage;
             let disable_content_md5_header = self.config.disable_content_md5_header;
             let request_payer = self.request_payer.clone();
+            let copy_request_payer = self.copy_request_payer();
             let server_side_copy = self.config.server_side_copy;
             let source_e_tag = first_chunk_e_tag.clone();
             let rate_limit_bandwidth = self.source.get_rate_limit_bandwidth();
@@ -2175,7 +2177,7 @@ impl UploadManager {
                         // Fails the part with 412 if an unversioned source was
                         // overwritten after the first HEAD.
                         .set_copy_source_if_match(source_e_tag)
-                        .set_request_payer(request_payer)
+                        .set_request_payer(copy_request_payer)
                         .set_copy_source_range(Some(range))
                         .bucket(&target_bucket)
                         .key(&target_key)
@@ -2432,7 +2434,7 @@ impl UploadManager {
                 // Copy only the object the HEAD described; an unversioned
                 // source overwritten since then fails with 412.
                 .set_copy_source_if_match(source_e_tag.clone())
-                .set_request_payer(upload_metadata.request_payer)
+                .set_request_payer(self.copy_request_payer())
                 .set_storage_class(upload_metadata.storage_class)
                 .bucket(bucket)
                 .key(key)
@@ -2738,6 +2740,20 @@ impl UploadManager {
         }
 
         source_storage_class.cloned()
+    }
+
+    /// The request payer of a request that copies from the source (CopyObject,
+    /// UploadPartCopy).
+    ///
+    /// Such a request is sent to the target, but S3 reads the source on its
+    /// behalf, so it must acknowledge the charge when either bucket is
+    /// Requester Pays: a Requester Pays source answers 403 otherwise.
+    fn copy_request_payer(&self) -> Option<RequestPayer> {
+        if self.config.source_request_payer {
+            Some(RequestPayer::Requester)
+        } else {
+            self.request_payer.clone()
+        }
     }
 
     fn is_auto_chunksize_enabled(&self) -> bool {
@@ -4611,7 +4627,12 @@ mod upload_error_path_tests {
         object_put_status: u16,
         /// Every request received, as "METHOD target".
         requests: Arc<Mutex<Vec<String>>>,
+        /// Every request received, with its header lines (lowercased names).
+        request_headers: RecordedRequests,
     }
+
+    /// ("METHOD target", ["name: value", ...]) of each request, in arrival order.
+    type RecordedRequests = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
     impl Default for MultipartStub {
         fn default() -> Self {
@@ -4622,6 +4643,7 @@ mod upload_error_path_tests {
                 abort_status: 204,
                 object_put_status: 400,
                 requests: Arc::new(Mutex::new(Vec::new())),
+                request_headers: Arc::new(Mutex::new(Vec::new())),
             }
         }
     }
@@ -4664,6 +4686,7 @@ mod upload_error_path_tests {
                 .push(format!("{method} {target}"));
 
             let mut content_length: usize = 0;
+            let mut headers = Vec::new();
             loop {
                 let mut header = String::new();
                 match reader.read_line(&mut header) {
@@ -4673,16 +4696,24 @@ mod upload_error_path_tests {
                         if header.is_empty() {
                             break;
                         }
-                        if let Some((name, value)) = header.split_once(':')
-                            && name.eq_ignore_ascii_case("content-length")
-                            && let Ok(len) = value.trim().parse()
-                        {
-                            content_length = len;
+                        if let Some((name, value)) = header.split_once(':') {
+                            let name = name.to_ascii_lowercase();
+                            let value = value.trim();
+                            if name == "content-length"
+                                && let Ok(len) = value.parse()
+                            {
+                                content_length = len;
+                            }
+                            headers.push(format!("{name}: {value}"));
                         }
                     }
                     Err(_) => return,
                 }
             }
+            stub.request_headers
+                .lock()
+                .unwrap()
+                .push((format!("{method} {target}"), headers));
             if content_length > 0 {
                 let mut body = vec![0u8; content_length];
                 if reader.read_exact(&mut body).is_err() {
@@ -6421,6 +6452,151 @@ mod upload_error_path_tests {
             ) && message.contains("the server-side copy was stopped"),
             "unexpected error: {message}"
         );
+    }
+
+    // ---- A Requester Pays source and the server-side copy requests ----
+    //
+    // CopyObject and UploadPartCopy are sent to the target, but S3 reads the
+    // source on their behalf: without `x-amz-request-payer` a Requester Pays
+    // source bucket answers 403, although the source HEAD succeeded.
+
+    /// `x-amz-request-payer` of every recorded request that names a copy source.
+    fn copy_request_payers(recorded: &RecordedRequests) -> Vec<Option<String>> {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, headers)| {
+                headers
+                    .iter()
+                    .any(|header| header.starts_with("x-amz-copy-source: "))
+            })
+            .map(|(_, headers)| request_payer_header(headers))
+            .collect()
+    }
+
+    fn request_payer_header(headers: &[String]) -> Option<String> {
+        headers.iter().find_map(|header| {
+            header
+                .strip_prefix("x-amz-request-payer: ")
+                .map(str::to_string)
+        })
+    }
+
+    /// Every UploadPartCopy sent must acknowledge the charge, and at least one
+    /// must have been sent. (How many are sent before the first failure stops
+    /// the rest is a race.)
+    fn assert_part_copies_carry_requester(recorded: &RecordedRequests) {
+        let payers = copy_request_payers(recorded);
+        assert!(!payers.is_empty(), "no UploadPartCopy was sent");
+        assert!(
+            payers
+                .iter()
+                .all(|payer| payer.as_deref() == Some("requester")),
+            "UploadPartCopy without x-amz-request-payer: {payers:?}"
+        );
+    }
+
+    /// `--source-request-payer` says nothing about the target bucket, so the
+    /// request that only touches the target must not carry it.
+    fn assert_create_multipart_upload_has_no_payer(recorded: &RecordedRequests) {
+        let recorded = recorded.lock().unwrap();
+        let creates: Vec<_> = recorded
+            .iter()
+            .filter(|(line, _)| line.starts_with("POST ") && line.contains("uploads"))
+            .collect();
+        assert_eq!(creates.len(), 1, "{recorded:?}");
+        assert_eq!(request_payer_header(&creates[0].1), None, "{creates:?}");
+    }
+
+    /// One CopyObject of the 4-byte object, answered with the stub's HTTP 400.
+    async fn copy_object_request_payers(
+        source_request_payer: bool,
+        target_request_payer: Option<RequestPayer>,
+    ) -> Vec<Option<String>> {
+        let stub = MultipartStub::default();
+        let recorded = stub.request_headers.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut config = server_side_copy_config(&addr);
+        // Keep the 4-byte object on the single-part (CopyObject) path.
+        config.transfer_config.multipart_threshold = 8 * 1024 * 1024;
+        config.source_request_payer = source_request_payer;
+        let mut t = manager_with(config, None, Some(4)).await;
+        t.manager.request_payer = target_request_payer;
+
+        let _ = t
+            .manager
+            .upload("target-bucket", "key", remote_first_chunk("\"cafe\""))
+            .await
+            .unwrap_err();
+
+        copy_request_payers(&recorded)
+    }
+
+    #[tokio::test]
+    async fn copy_object_sends_request_payer_for_a_requester_pays_source() {
+        assert_eq!(
+            copy_object_request_payers(true, None).await,
+            vec![Some("requester".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn copy_object_keeps_the_target_request_payer() {
+        assert_eq!(
+            copy_object_request_payers(false, Some(RequestPayer::Requester)).await,
+            vec![Some("requester".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn copy_object_sends_no_request_payer_unless_asked() {
+        assert_eq!(copy_object_request_payers(false, None).await, vec![None]);
+    }
+
+    #[tokio::test]
+    async fn upload_part_copy_sends_request_payer_for_a_requester_pays_source() {
+        let stub = MultipartStub {
+            part_status: 412,
+            ..MultipartStub::default()
+        };
+        let recorded = stub.request_headers.clone();
+        let addr = spawn_multipart_stub(stub);
+        let mut config = server_side_copy_config(&addr);
+        config.source_request_payer = true;
+        let mut t = manager_with(config, None, Some(8)).await;
+
+        let _ = t
+            .manager
+            .upload("target-bucket", "key", remote_first_chunk("\"cafe-2\""))
+            .await
+            .unwrap_err();
+
+        assert_part_copies_carry_requester(&recorded);
+        assert_create_multipart_upload_has_no_payer(&recorded);
+    }
+
+    #[tokio::test]
+    async fn auto_chunksize_upload_part_copy_sends_request_payer_for_a_requester_pays_source() {
+        let stub = MultipartStub {
+            part_status: 412,
+            ..MultipartStub::default()
+        };
+        let recorded = stub.request_headers.clone();
+        let addr = spawn_multipart_stub(stub);
+        let (mut config, parts) = auto_chunksize_config(&addr);
+        config.server_side_copy = true;
+        config.source_request_payer = true;
+        let mut t = manager_with(config, Some(parts), Some(8)).await;
+
+        let _ = t
+            .manager
+            .upload("target-bucket", "key", remote_first_chunk("\"cafe-2\""))
+            .await
+            .unwrap_err();
+
+        assert_part_copies_carry_requester(&recorded);
+        assert_create_multipart_upload_has_no_payer(&recorded);
     }
 
     // ------------------------------------------------------------------
