@@ -36,7 +36,6 @@ pub struct PresignArgs {
     /// Number of seconds until the pre-signed URL expires. Default is 3600 seconds. Maximum is 604800 seconds.
     #[arg(
         long,
-        env,
         default_value_t = DEFAULT_EXPIRES_IN,
         value_parser = parse_expires_in,
         help_heading = "Object Options"

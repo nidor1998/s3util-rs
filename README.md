@@ -353,7 +353,7 @@ Supported path forms for `<SOURCE>` / `<TARGET>`:
 | `/local/path`    | Local filesystem path                            |
 | `-`              | stdin or stdout                                  |
 
-Every long flag also reads from an uppercase-underscore environment variable of the same name (for example `--max-parallel-uploads` ↔ `MAX_PARALLEL_UPLOADS`). Precedence: CLI arguments > environment variables > defaults.
+Most long flags also read from an uppercase-underscore environment variable of the same name (for example `--max-parallel-uploads` ↔ `MAX_PARALLEL_UPLOADS`). Precedence: CLI arguments > environment variables > defaults. Options whose names are too generic (e.g., `--dry-run`, `--content-type`, `--tagging`) are not read from environment variables, to avoid conflicts with variables set for other purposes; `s3util <command> -h` shows `[env: ...]` next to each option that is.
 
 The examples below describe the `cp` and `mv` commands. For details on other commands (`head-bucket`, `head-object`, `rm`, the bucket-management wrappers, etc.), run `s3util -h` for the top-level subcommand list and `s3util <command> -h` for per-command options.
 

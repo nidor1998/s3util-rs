@@ -2105,6 +2105,60 @@ mod tests {
         assert!(checked >= 18, "only {checked} credential args found");
     }
 
+    // These option names are too generic to be read from the environment: a variable such as
+    // DRY_RUN, CONTENT_TYPE or POLICY may be set by a shell, a CI system or another tool for an
+    // unrelated purpose, and would silently change what s3util does.
+    #[test]
+    fn generic_option_names_are_not_read_from_env_in_any_subcommand() {
+        use clap::CommandFactory;
+
+        const NO_ENV_OPTIONS: [&str; 16] = [
+            "dry_run",
+            "metadata",
+            "acl",
+            "sse",
+            "expires",
+            "expires_in",
+            "tagging",
+            "content_type",
+            "content_encoding",
+            "content_language",
+            "content_disposition",
+            "cache_control",
+            "if_none_match",
+            "policy",
+            "days",
+            "tier",
+        ];
+
+        fn check(cmd: &clap::Command, path: &str, seen: &mut std::collections::HashSet<String>) {
+            for arg in cmd.get_arguments() {
+                let id = arg.get_id().as_str();
+                if NO_ENV_OPTIONS.contains(&id) {
+                    seen.insert(id.to_string());
+                    assert!(
+                        arg.get_env().is_none(),
+                        "{path} {id}: must not be read from an environment variable"
+                    );
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                check(sub, &format!("{path} {}", sub.get_name()), seen);
+            }
+        }
+
+        let cmd = Cli::command();
+        let mut seen = std::collections::HashSet::new();
+        check(&cmd, cmd.get_name(), &mut seen);
+        // Every listed name must exist somewhere, so a renamed option cannot slip out of the check.
+        for name in NO_ENV_OPTIONS {
+            assert!(
+                seen.contains(name),
+                "option {name} not found in any subcommand"
+            );
+        }
+    }
+
     #[test]
     fn full_object_checksum_without_algorithm_builds() {
         // --full-object-checksum with no --additional-checksum-algorithm at

@@ -121,7 +121,7 @@ pub struct CommonTransferArgs {
     pub show_progress: bool,
 
     /// Show what would happen without performing any S3 mutating operation.
-    #[arg(long, env, default_value_t = DEFAULT_DRY_RUN, help_heading = "General")]
+    #[arg(long, default_value_t = DEFAULT_DRY_RUN, help_heading = "General")]
     pub dry_run: bool,
 
     #[arg(long, env, default_value_t = DEFAULT_SERVER_SIDE_COPY, help_heading = "General",
@@ -287,28 +287,27 @@ It takes extra HEAD requests(1 API call per part)."#)]
     pub auto_chunksize: bool,
 
     /// Cache-Control HTTP header to set on the target object
-    #[arg(long, env, help_heading = "Metadata/Headers")]
+    #[arg(long, help_heading = "Metadata/Headers")]
     pub cache_control: Option<String>,
 
     /// Content-Disposition HTTP header to set on the target object
-    #[arg(long, env, help_heading = "Metadata/Headers")]
+    #[arg(long, help_heading = "Metadata/Headers")]
     pub content_disposition: Option<String>,
 
     /// Content-Encoding HTTP header to set on the target object
-    #[arg(long, env, help_heading = "Metadata/Headers")]
+    #[arg(long, help_heading = "Metadata/Headers")]
     pub content_encoding: Option<String>,
 
     /// Content-Language HTTP header to set on the target object
-    #[arg(long, env, help_heading = "Metadata/Headers")]
+    #[arg(long, help_heading = "Metadata/Headers")]
     pub content_language: Option<String>,
 
     /// Content-Type HTTP header to set on the target object
-    #[arg(long, env, help_heading = "Metadata/Headers")]
+    #[arg(long, help_heading = "Metadata/Headers")]
     pub content_type: Option<String>,
 
     #[arg(
         long,
-        env,
         value_parser = parse_expires,
         help_heading = "Metadata/Headers",
         long_help = r#"Expires HTTP header to set on the target object(RFC3339 datetime)
@@ -316,7 +315,7 @@ Example: 2023-02-19T12:00:00Z"#
     )]
     pub expires: Option<OffsetDateTime>,
 
-    #[arg(long, env, value_parser = metadata::check_metadata, help_heading = "Metadata/Headers", long_help=r#"Metadata to set on the target object
+    #[arg(long, value_parser = metadata::check_metadata, help_heading = "Metadata/Headers", long_help=r#"Metadata to set on the target object
 Example: key1=value1,key2=value2"#)]
     pub metadata: Option<String>,
 
@@ -334,7 +333,7 @@ System metadata: content-disposition, content-encoding, content-language, conten
     #[arg(long, env, default_value_t = DEFAULT_NO_SYNC_USER_DEFINED_METADATA, help_heading = "Metadata/Headers")]
     pub no_sync_user_defined_metadata: bool,
 
-    #[arg(long, env, conflicts_with_all = ["disable_tagging"], value_parser = tagging::parse_tagging, help_heading = "Tagging",
+    #[arg(long, conflicts_with_all = ["disable_tagging"], value_parser = tagging::parse_tagging, help_heading = "Tagging",
     long_help=r#"Tagging to set on the target object.
 Key/value must be encoded as UTF-8 then URLEncoded URL query parameters without tag name duplicates.
 
@@ -359,7 +358,7 @@ If this option is enabled, extra API calls are required."#)]
     pub disable_check_annotation_etag: bool,
 
     /// Server-side encryption. Valid choices: AES256 | aws:kms | aws:kms:dsse
-    #[arg(long, env, value_parser = sse::parse_sse, help_heading = "Encryption")]
+    #[arg(long, value_parser = sse::parse_sse, help_heading = "Encryption")]
     pub sse: Option<String>,
 
     /// SSE KMS ID key
@@ -479,7 +478,7 @@ If this option is enabled, extra API calls are required."#)]
     )]
     pub read_timeout_milliseconds: Option<u64>,
 
-    #[arg(long, env, value_parser = canned_acl::parse_canned_acl, help_heading = "Advanced",
+    #[arg(long, value_parser = canned_acl::parse_canned_acl, help_heading = "Advanced",
     long_help=r#"ACL for the objects
 Valid choices: private | public-read | public-read-write | authenticated-read | aws-exec-read |
                bucket-owner-read | bucket-owner-full-control"#)]
@@ -516,7 +515,7 @@ Valid choices: bash, fish, zsh, powershell, elvish."#)]
  "#)]
     pub disable_express_one_zone_additional_checksum: bool,
 
-    #[arg(long, env, default_value_t = DEFAULT_IF_NONE_MATCH, help_heading = "Advanced", long_help=r#"Uploads the object only if the object key name does not already exist in the specified bucket.
+    #[arg(long, default_value_t = DEFAULT_IF_NONE_MATCH, help_heading = "Advanced", long_help=r#"Uploads the object only if the object key name does not already exist in the specified bucket.
 This is for like an optimistic lock."#)]
     pub if_none_match: bool,
 }

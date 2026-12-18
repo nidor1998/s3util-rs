@@ -17,11 +17,11 @@ pub struct PutBucketPolicyArgs {
     pub target: Option<String>,
 
     /// Path to a file containing the bucket policy JSON, or `-` to read from stdin.
-    #[arg(env = "POLICY", required_unless_present = "auto_complete_shell")]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub policy: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.
-    #[arg(long, env, default_value_t = false, help_heading = "General")]
+    #[arg(long, default_value_t = false, help_heading = "General")]
     pub dry_run: bool,
 
     #[command(flatten)]
