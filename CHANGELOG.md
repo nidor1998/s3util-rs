@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- [Breaking change] The following options are no longer read from environment variables. Their variable names are
+  too generic: a shell, a CI system or another tool may set them for an unrelated purpose, which could silently
+  change what s3util does (e.g. `DRY_RUN=true` turned a command into a no-op, and `POLICY=<file>` supplied the
+  policy document of `put-bucket-policy`). Set these options on the command line instead.
+    - `--dry-run` (`DRY_RUN`, every subcommand that has it), `--if-none-match` (`IF_NONE_MATCH`)
+    - `--content-type` (`CONTENT_TYPE`), `--content-encoding` (`CONTENT_ENCODING`), `--content-language`
+      (`CONTENT_LANGUAGE`), `--content-disposition` (`CONTENT_DISPOSITION`), `--cache-control` (`CACHE_CONTROL`),
+      `--expires` (`EXPIRES`)
+    - `--metadata` (`METADATA`), `--tagging` (`TAGGING`), `--acl` (`ACL`), `--sse` (`SSE`)
+    - `presign --expires-in` (`EXPIRES_IN`), `restore-object --days` (`DAYS`) and `--tier` (`TIER`), and the
+      policy file argument of `put-bucket-policy` (`POLICY`)
+
+  All other options are still read from their environment variables.
+
 ## [1.12.2] - 2026-12-06
 
 Bug-fix release. We identified bugs using Claude (Anthropic), model Fable 5.2 (`claude-fable-5-2`), and fixed all

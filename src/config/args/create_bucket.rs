@@ -20,7 +20,7 @@ pub struct CreateBucketArgs {
     pub target: Option<String>,
 
     /// Tags to apply to the bucket, in URL-encoded query format (e.g. "key1=val1&key2=val2")
-    #[arg(long, env, value_parser = parse_tagging, help_heading = "Bucket Options")]
+    #[arg(long, value_parser = parse_tagging, help_heading = "Bucket Options")]
     pub tagging: Option<String>,
 
     /// Bucket namespace. The only accepted value is `account-regional`, which
@@ -49,7 +49,7 @@ pub struct CreateBucketArgs {
     pub create_bucket_configuration: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.
-    #[arg(long, env, default_value_t = false, help_heading = "General")]
+    #[arg(long, default_value_t = false, help_heading = "General")]
     pub dry_run: bool,
 
     /// Skip create if the bucket already exists.

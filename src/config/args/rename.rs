@@ -86,7 +86,7 @@ pub struct RenameArgs {
     pub target_if_none_match: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.
-    #[arg(long, env, default_value_t = false, help_heading = "General")]
+    #[arg(long, default_value_t = false, help_heading = "General")]
     pub dry_run: bool,
 
     // === Tracing / Logging ===

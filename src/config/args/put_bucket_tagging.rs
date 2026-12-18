@@ -18,11 +18,11 @@ pub struct PutBucketTaggingArgs {
     pub target: Option<String>,
 
     /// Tags to apply, in URL-encoded query format (e.g. "key1=val1&key2=val2")
-    #[arg(long, env, value_parser = parse_tagging, required_unless_present = "auto_complete_shell", help_heading = "Bucket Options")]
+    #[arg(long, value_parser = parse_tagging, required_unless_present = "auto_complete_shell", help_heading = "Bucket Options")]
     pub tagging: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.
-    #[arg(long, env, default_value_t = false, help_heading = "General")]
+    #[arg(long, default_value_t = false, help_heading = "General")]
     pub dry_run: bool,
 
     #[command(flatten)]

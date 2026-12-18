@@ -28,11 +28,11 @@ pub struct RestoreObjectArgs {
     pub target: Option<String>,
 
     /// Lifetime of the active copy in days
-    #[arg(long, env, help_heading = "Object Options")]
+    #[arg(long, help_heading = "Object Options")]
     pub days: Option<i32>,
 
     /// Retrieval tier (Standard, Bulk, or Expedited)
-    #[arg(long, env, value_parser = parse_tier, help_heading = "Object Options")]
+    #[arg(long, value_parser = parse_tier, help_heading = "Object Options")]
     pub tier: Option<Tier>,
 
     /// Version ID of the source object
@@ -40,7 +40,7 @@ pub struct RestoreObjectArgs {
     pub source_version_id: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.
-    #[arg(long, env, default_value_t = false, help_heading = "General")]
+    #[arg(long, default_value_t = false, help_heading = "General")]
     pub dry_run: bool,
 
     #[command(flatten)]
