@@ -2236,6 +2236,61 @@ mod tests {
         assert_eq!(config.additional_checksum_algorithm, None);
     }
 
+    // An access point for a directory bucket (`--xa-s3`) reaches Express One
+    // Zone objects too: no verifiable ETag, so the copy needs the same
+    // CRC64NVME default as the bucket name itself.
+    #[test]
+    fn express_onezone_access_point_target_verifies_with_crc64nvme() {
+        let config = build_config_from_args(args_with(
+            "test_data/5byte.dat",
+            "s3://myap--usw2-az1--xa-s3/k",
+        ))
+        .unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert!(config.full_object_checksum);
+    }
+
+    #[test]
+    fn express_onezone_access_point_source_verifies_with_crc64nvme() {
+        let config =
+            build_config_from_args(args_with("s3://myap--usw2-az1--xa-s3/k", "s3://dst/k"))
+                .unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert!(config.full_object_checksum);
+        assert_eq!(
+            config.additional_checksum_mode,
+            Some(aws_sdk_s3::types::ChecksumMode::Enabled)
+        );
+    }
+
+    #[test]
+    fn enable_sync_object_annotations_express_onezone_access_point_rejected() {
+        for (source, target) in [
+            ("s3://myap--usw2-az1--xa-s3/k", "s3://dst/k"),
+            ("s3://src/k", "s3://myap--usw2-az1--xa-s3/k"),
+        ] {
+            let result = build_config_from_args(args_with_extra(
+                source,
+                target,
+                &["--enable-sync-object-annotations"],
+            ));
+            assert!(
+                result
+                    .unwrap_err()
+                    .contains("not supported with express onezone"),
+                "{source} -> {target}"
+            );
+        }
+    }
+
     #[test]
     fn general_purpose_buckets_do_not_get_a_default_checksum_algorithm() {
         let config = build_config_from_args(args_with("s3://src/k", "s3://dst/k")).unwrap();

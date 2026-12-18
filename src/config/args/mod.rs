@@ -127,6 +127,8 @@ pub use rm::RmArgs;
 pub(crate) use common::TARGET_LOCAL_DIRECTORY_DOES_NOT_EXIST_PREFIX;
 
 const EXPRESS_ONEZONE_STORAGE_SUFFIX: &str = "--x-s3";
+/// Name suffix of an access point for a directory bucket.
+const EXPRESS_ONEZONE_ACCESS_POINT_SUFFIX: &str = "--xa-s3";
 
 #[derive(Parser, Clone, Debug)]
 #[cfg_attr(
@@ -542,6 +544,14 @@ where
     }
 }
 
+/// A directory bucket, or an access point for one: both hold Express One Zone
+/// objects.
 pub(crate) fn is_express_onezone_storage(bucket: &str) -> bool {
+    is_directory_bucket(bucket) || bucket.ends_with(EXPRESS_ONEZONE_ACCESS_POINT_SUFFIX)
+}
+
+/// The directory bucket itself, for the operations an access point does not
+/// offer.
+pub(crate) fn is_directory_bucket(bucket: &str) -> bool {
     bucket.ends_with(EXPRESS_ONEZONE_STORAGE_SUFFIX)
 }

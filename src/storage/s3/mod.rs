@@ -41,6 +41,8 @@ use crate::types::{
 };
 
 const EXPRESS_ONEZONE_STORAGE_SUFFIX: &str = "--x-s3";
+/// Name suffix of an access point for a directory bucket.
+const EXPRESS_ONEZONE_ACCESS_POINT_SUFFIX: &str = "--xa-s3";
 
 pub mod api;
 mod client_builder;
@@ -842,8 +844,11 @@ fn copy_source_bucket(bucket: &str) -> String {
     format!("{bucket}/object")
 }
 
+/// A directory bucket, or an access point for one: both hold Express One Zone
+/// objects, whose ETag is not an MD5 digest.
 fn is_express_onezone_storage(bucket: &str) -> bool {
     bucket.ends_with(EXPRESS_ONEZONE_STORAGE_SUFFIX)
+        || bucket.ends_with(EXPRESS_ONEZONE_ACCESS_POINT_SUFFIX)
 }
 
 fn get_annotation_checksum_algorithm(
@@ -1162,6 +1167,20 @@ mod tests {
     fn s3_storage_is_express_onezone_when_bucket_suffix_matches() {
         let storage = s3_storage_for_test("zone-bucket--x-s3");
         assert!(storage.is_express_onezone_storage());
+    }
+
+    /// An access point for a directory bucket (`--xa-s3`) serves the same
+    /// Express One Zone objects. Their ETag is not an MD5 digest either, so
+    /// treating the target as a general purpose bucket reported every good
+    /// upload as "e_tag mismatch. file in the target storage may be corrupted."
+    #[test]
+    fn s3_storage_is_express_onezone_for_a_directory_bucket_access_point() {
+        let storage = s3_storage_for_test("myap--usw2-az1--xa-s3");
+        assert!(storage.is_express_onezone_storage());
+
+        // Only the exact suffix counts.
+        assert!(!s3_storage_for_test("bucket-xa-s3").is_express_onezone_storage());
+        assert!(!s3_storage_for_test("bucket--xa-s3s").is_express_onezone_storage());
     }
 
     #[test]
