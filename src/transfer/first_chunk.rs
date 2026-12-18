@@ -197,6 +197,21 @@ pub async fn get_object_parts_if_necessary(
                     "source object has no per-part checksum metadata. \
                         skip per-part additional checksum verification."
                 );
+
+                // --auto-chunksize sized the first GET from the source's first
+                // part, which for a single-part source is the whole object. The
+                // upload must follow that plan: without one it falls back to
+                // fixed-size parts although the first chunk already holds every
+                // byte, and the size check then fails the transfer.
+                if config.transfer_config.auto_chunksize {
+                    let object_parts = vec![
+                        ObjectPartBuilder::default()
+                            .size(first_chunk_content_length)
+                            .build(),
+                    ];
+                    return Ok(Some(object_parts));
+                }
+
                 return Ok(None);
             }
 
@@ -1178,10 +1193,16 @@ mod empty_object_parts_tests {
     /// `object_parts[0]` and panicked the process — reachable from the CLI with
     /// `--auto-chunksize --enable-additional-checksum` against a >=5 MiB object
     /// uploaded with a plain PutObject.
+    ///
+    /// Under `--auto-chunksize` the first GET is sized from the source's first
+    /// part, which for a single-part source is the whole object, and the plan
+    /// must say so. With no plan the upload fell back to fixed-size parts while
+    /// part 1 was still counted at the whole object's size, so every source
+    /// larger than the chunk size failed with "multipart upload size mismatch".
     #[tokio::test]
-    async fn single_part_source_with_empty_parts_returns_none_instead_of_panicking() {
+    async fn single_part_source_with_empty_parts_plans_one_part_under_auto_chunksize() {
         let source = StubStorage::s3().with_object_parts_attributes(Vec::new());
-        let config = config_with_chunksize(5 * 1024 * 1024, 5 * 1024 * 1024, true);
+        let config = config_with_chunksize(8 * 1024 * 1024, 8 * 1024 * 1024, true);
         let algorithms = [ChecksumAlgorithm::Sha256];
 
         let result = get_object_parts_if_necessary(
@@ -1191,17 +1212,21 @@ mod empty_object_parts_tests {
             None,
             // Single-part (dash-free) ETag: the old guard did not cover this.
             Some("\"5d41402abc4b2a76b9719d911017c592\""),
-            5 * 1024 * 1024,
+            // A 20 MiB object: larger than the 8 MiB chunk size.
+            20_971_520,
             Some(&algorithms),
             false,
-            Some("bytes=0-5242879"),
+            Some("bytes 0-20971519/20971520"),
         )
-        .await;
+        .await
+        .unwrap();
 
-        assert!(
-            matches!(result, Ok(None)),
-            "empty parts for a single-part source must skip per-part \
-             verification, got: {result:?}"
+        let part_sizes =
+            result.map(|parts| parts.iter().map(|part| part.size()).collect::<Vec<_>>());
+        assert_eq!(
+            part_sizes,
+            Some(vec![Some(20_971_520)]),
+            "a single-part source must be planned as one part of its full size"
         );
     }
 
