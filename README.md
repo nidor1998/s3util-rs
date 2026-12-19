@@ -244,7 +244,7 @@ stdin uploads compute the ETag and additional checksum on the fly and verify aga
 
 ### Express One Zone support
 
-`s3util` supports [Amazon S3 Express One Zone](https://aws.amazon.com/s3/storage-classes/express-one-zone/) directory buckets (the `--x-s3` bucket-name suffix). Additional-checksum verification is handled carefully for Express One Zone — use `--disable-express-one-zone-additional-checksum` if the defaults are too strict for your workload.
+`s3util` supports [Amazon S3 Express One Zone](https://aws.amazon.com/s3/storage-classes/express-one-zone/) directory buckets (the `--x-s3` bucket-name suffix) and [access points for directory buckets](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets.html) (the `--xa-s3` name suffix, or the access point ARN). Additional-checksum verification is handled carefully for Express One Zone — use `--disable-express-one-zone-additional-checksum` if the defaults are too strict for your workload.
 
 ### SSE and SSE-C
 
@@ -786,7 +786,16 @@ When `--additional-checksum-algorithm` is set, S3 stores the chosen algorithm's 
 
 ### Express One Zone detail
 
-Directory buckets (`--x-s3` suffix) and access points for directory buckets (`--xa-s3` suffix) are automatically detected; `rename` takes the bucket name only. Some S3 features behave differently on Express One Zone (for example, default additional-checksum handling); `--disable-express-one-zone-additional-checksum` overrides `s3util`'s default if your bucket policy demands it.
+Directory buckets (`--x-s3` suffix) and access points for directory buckets (`--xa-s3` suffix) are automatically detected; `rename` takes the bucket name only.
+
+An access point for directory buckets can also be specified by its ARN. `s3util` uses only the access point name of the ARN, so specify the region as usual (e.g. `--target-region`).
+
+```bash
+s3util cp ./local-file.dat s3://access-point-name--apne1-az4--xa-s3/key
+s3util cp ./local-file.dat s3://arn:aws:s3express:ap-northeast-1:000000000000:accesspoint/access-point-name--apne1-az4--xa-s3/key
+```
+
+Some S3 features behave differently on Express One Zone (for example, default additional-checksum handling); `--disable-express-one-zone-additional-checksum` overrides `s3util`'s default if your bucket policy demands it.
 
 With `--tagging`, `create-bucket` first checks with `HeadBucket` that the bucket does not exist yet, and exits 1 without creating or tagging anything if it does, or if the check cannot tell (for example, `HeadBucket` is denied because you lack `s3:ListBucket`). `PutBucketTagging` replaces the whole tag set, and in `us-east-1` `CreateBucket` succeeds for a bucket you already own, so without this check the tags of an existing bucket would be replaced. If the check cannot tell and you are sure the bucket does not exist yet, create it without `--tagging` and then run `put-bucket-tagging`. If the bucket might already exist, do not run `put-bucket-tagging` unless you mean to replace its tags. Use `put-bucket-tagging` to change the tags of an existing bucket. `--dry-run` skips only this tagging check: the `HeadBucket` check of `--if-not-exists` still runs, so a dry run with `--if-not-exists` still fails if `HeadBucket` is denied. With `--if-not-exists`, an existing bucket is still skipped with exit 0.
 

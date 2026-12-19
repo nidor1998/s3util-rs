@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Support the ARN of an access point for directory buckets (Amazon S3 Express One Zone) as a source or target,
+  e.g. `s3://arn:aws:s3express:ap-northeast-1:000000000000:accesspoint/my-access-point--apne1-az4--xa-s3/key`.
+  Previously, such an ARN was rejected as an invalid path. It is handled in the same way as the access point name
+  (`s3://my-access-point--apne1-az4--xa-s3/key`), in every subcommand.
+  Only the access point name of the ARN is used; the region is taken from the usual configuration.
+
 ### Changed
 
 - [Breaking change] The following options are no longer read from environment variables. Their variable names are
