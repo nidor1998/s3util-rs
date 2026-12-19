@@ -14,6 +14,12 @@ const INVALID_BUCKET_NAME: &str =
 // access points (empty region) and S3 on Outposts, whose ARN carries
 // `outpost/<outpost-id>/` before `accesspoint/<name>`.
 const MULTI_REGION_ARN_REGEX: &str = r"(?s)^s3://(arn:aws[a-z-]*:s3:[^/]*:accesspoint/[^/]+|arn:aws[a-z-]*:s3-outposts:[^/]*:outpost/[^/]+/accesspoint/[^/]+)(?:/(.*))?$";
+// An access point for directory buckets (S3 Express One Zone), e.g.
+// "s3://arn:aws:s3express:us-east-1:111111111111:accesspoint/name--use1-az4--xa-s3/key":
+// capture 1 is the access point name, capture 2 the key. The AWS SDK does not
+// accept this ARN as a bucket name, so the access point name is used instead.
+const EXPRESS_ONEZONE_ACCESS_POINT_ARN_REGEX: &str =
+    r"(?s)^s3://arn:aws[a-z-]*:s3express:[^:/]+:[^:/]+:accesspoint/([^/]+--xa-s3)(?:/(.*))?$";
 
 const STDIO_PATH: &str = "-";
 
@@ -22,7 +28,7 @@ pub fn check_storage_path(path: &str) -> Result<String, String> {
         return Ok(path.to_string());
     }
 
-    if is_multi_region_arn(path) {
+    if is_multi_region_arn(path) || parse_express_onezone_access_point_arn(path).is_some() {
         return Ok(path.to_string());
     }
 
@@ -97,6 +103,18 @@ fn is_multi_region_arn(path: &str) -> bool {
     Regex::new(MULTI_REGION_ARN_REGEX).unwrap().is_match(path)
 }
 
+/// The access point name and the key of an `s3express` access point ARN.
+fn parse_express_onezone_access_point_arn(path: &str) -> Option<(String, String)> {
+    Regex::new(EXPRESS_ONEZONE_ACCESS_POINT_ARN_REGEX)
+        .unwrap()
+        .captures(path)
+        .map(|captures| {
+            let name = captures[1].to_string();
+            let key = captures.get(2).map_or("", |key| key.as_str()).to_string();
+            (name, key)
+        })
+}
+
 pub fn parse_storage_path(path: &str) -> StoragePath {
     check_storage_path(path).unwrap();
 
@@ -109,6 +127,10 @@ pub fn parse_storage_path(path: &str) -> StoragePath {
             bucket: extract_multi_region_arn(path),
             prefix: extract_prefix(path),
         };
+    }
+
+    if let Some((bucket, prefix)) = parse_express_onezone_access_point_arn(path) {
+        return StoragePath::S3 { bucket, prefix };
     }
 
     if !looks_like_url(path) {
@@ -700,6 +722,68 @@ mod tests {
                 }
                 _ => panic!("expected {path} to parse as S3"),
             }
+        }
+    }
+
+    #[test]
+    fn parse_storage_path_uses_the_name_of_an_express_onezone_access_point_arn() {
+        // The SDK rejects an `s3express` ARN as a bucket name, so the bucket is
+        // the access point name and the rest is the key, taken verbatim.
+        const ARN: &str =
+            "s3://arn:aws:s3express:us-east-1:111111111111:accesspoint/name--use1-az4--xa-s3";
+
+        for (suffix, expected_prefix) in [
+            ("", ""),
+            ("/", ""),
+            ("//", "/"),
+            ("/my_key", "my_key"),
+            ("/dir1/dir2/", "dir1/dir2/"),
+            (
+                "/dir1/../--xa-s3/my%20key?x#y",
+                "dir1/../--xa-s3/my%20key?x#y",
+            ),
+            // Any UTF-8 string is a valid S3 key, including a line feed.
+            ("/dir1\nfile", "dir1\nfile"),
+            ("/\n", "\n"),
+        ] {
+            let path = format!("{ARN}{suffix}");
+            assert_eq!(check_storage_path(&path).unwrap(), path);
+            match parse_storage_path(&path) {
+                StoragePath::S3 { bucket, prefix } => {
+                    assert_eq!(bucket, "name--use1-az4--xa-s3", "{path:?}");
+                    assert_eq!(prefix, expected_prefix, "{path:?}");
+                }
+                _ => panic!("expected {path:?} to parse as S3"),
+            }
+        }
+
+        match parse_storage_path(
+            "s3://arn:aws-cn:s3express:cn-north-1:111111111111:accesspoint/name--cnn1-az1--xa-s3/key",
+        ) {
+            StoragePath::S3 { bucket, prefix } => {
+                assert_eq!(bucket, "name--cnn1-az1--xa-s3");
+                assert_eq!(prefix, "key");
+            }
+            _ => panic!("expected an ARN of another partition to parse as S3"),
+        }
+    }
+
+    #[test]
+    fn check_storage_path_rejects_other_express_onezone_arns() {
+        for path in [
+            // Not an access point for directory buckets (no `--xa-s3` suffix).
+            "s3://arn:aws:s3express:us-east-1:111111111111:accesspoint/name",
+            "s3://arn:aws:s3express:us-east-1:111111111111:accesspoint/name--use1-az4--x-s3",
+            "s3://arn:aws:s3express:us-east-1:111111111111:accesspoint/name--use1-az4--xa-s3s/key",
+            // A directory bucket ARN.
+            "s3://arn:aws:s3express:us-east-1:111111111111:bucket/name--use1-az4--xa-s3",
+            // Region or account ID missing.
+            "s3://arn:aws:s3express::111111111111:accesspoint/name--use1-az4--xa-s3",
+            "s3://arn:aws:s3express:us-east-1::accesspoint/name--use1-az4--xa-s3",
+            // Without `s3://`.
+            "arn:aws:s3express:us-east-1:111111111111:accesspoint/name--use1-az4--xa-s3/key",
+        ] {
+            assert!(check_storage_path(path).is_err(), "{path}");
         }
     }
 

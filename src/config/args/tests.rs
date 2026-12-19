@@ -2325,6 +2325,38 @@ mod tests {
         );
     }
 
+    // The same access point given as an ARN: the access point name is the
+    // bucket, so it is detected as Express One Zone like the name itself.
+    #[test]
+    fn express_onezone_access_point_arn_verifies_with_crc64nvme() {
+        const ARN: &str =
+            "s3://arn:aws:s3express:us-west-2:111111111111:accesspoint/myap--usw2-az1--xa-s3/k";
+
+        for (source, target) in [("test_data/5byte.dat", ARN), (ARN, "s3://dst/k")] {
+            let config = build_config_from_args(args_with(source, target)).unwrap();
+
+            assert_eq!(
+                config.additional_checksum_algorithm,
+                Some(ChecksumAlgorithm::Crc64Nvme),
+                "{source} -> {target}"
+            );
+            assert!(config.full_object_checksum, "{source} -> {target}");
+
+            let s3_path = if source == ARN {
+                &config.source
+            } else {
+                &config.target
+            };
+            match s3_path {
+                StoragePath::S3 { bucket, prefix } => {
+                    assert_eq!(bucket, "myap--usw2-az1--xa-s3");
+                    assert_eq!(prefix, "k");
+                }
+                _ => panic!("expected {ARN} to parse as S3"),
+            }
+        }
+    }
+
     #[test]
     fn enable_sync_object_annotations_express_onezone_access_point_rejected() {
         for (source, target) in [
