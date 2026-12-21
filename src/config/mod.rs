@@ -76,6 +76,9 @@ pub struct Config {
     pub disable_check_annotation_etag: bool,
     pub enable_default_checksum: bool,
     pub additional_checksum_mode_by_default: bool,
+    /// `full_object_checksum` was set only by the default checksum, not by
+    /// `--full-object-checksum`.
+    pub full_object_checksum_by_default: bool,
 }
 
 impl Config {
@@ -120,7 +123,10 @@ impl Config {
         if self.enable_default_checksum {
             // With the default checksum enabled, the algorithm of the S3 target is the default.
             self.additional_checksum_algorithm = None;
-            self.full_object_checksum = false;
+            if self.full_object_checksum_by_default {
+                self.full_object_checksum = false;
+                self.full_object_checksum_by_default = false;
+            }
             for client_config in [
                 &mut self.source_client_config,
                 &mut self.target_client_config,
@@ -208,12 +214,17 @@ mod tests {
     fn build_config(args: &[&str]) -> Config {
         let mut all = vec!["s3util", "cp"];
         all.extend_from_slice(args);
-        // A region and credentials keep the SDK from looking for them elsewhere.
+        // A region keeps the SDK from looking for one elsewhere, and the test profile files
+        // keep ~/.aws (e.g. `endpoint_url` of its default profile) out of the tests.
         all.extend_from_slice(&[
             "--source-region",
             "us-east-1",
             "--target-region",
             "us-east-1",
+            "--aws-config-file",
+            "./test_data/test_config/config",
+            "--aws-shared-credentials-file",
+            "./test_data/test_config/credentials",
         ]);
         crate::config::args::build_config_from_args(all).unwrap()
     }
@@ -228,7 +239,8 @@ mod tests {
             .has_custom_endpoint_url()
             .await
         {
-            // AWS_ENDPOINT_URL or a profile endpoint is set in this environment.
+            // AWS_ENDPOINT_URL or AWS_ENDPOINT_URL_S3 is set in this environment. It is left
+            // alone: tests share the process environment.
             return;
         }
 
@@ -236,6 +248,7 @@ mod tests {
 
         assert!(config.enable_default_checksum);
         assert!(config.additional_checksum_mode_by_default);
+        assert!(config.full_object_checksum_by_default);
         assert_eq!(
             config.additional_checksum_algorithm,
             Some(ChecksumAlgorithm::Crc64Nvme)
@@ -264,6 +277,7 @@ mod tests {
             assert_eq!(config.additional_checksum_algorithm, None);
             assert_eq!(config.additional_checksum_mode, None);
             assert!(!config.full_object_checksum);
+            assert!(!config.full_object_checksum_by_default);
             for client_config in [&config.source_client_config, &config.target_client_config]
                 .into_iter()
                 .flatten()
@@ -288,7 +302,8 @@ mod tests {
             .has_custom_endpoint_url()
             .await
         {
-            // AWS_ENDPOINT_URL or a profile endpoint is set in this environment.
+            // AWS_ENDPOINT_URL or AWS_ENDPOINT_URL_S3 is set in this environment. It is left
+            // alone: tests share the process environment.
             return;
         }
         assert!(config.enable_default_checksum);
@@ -342,5 +357,22 @@ mod tests {
                 .request_checksum_calculation,
             RequestChecksumCalculation::WhenSupported
         );
+    }
+
+    #[tokio::test]
+    async fn explicit_full_object_checksum_is_kept_with_custom_endpoint() {
+        let mut config = build_config(&["--full-object-checksum", "s3://src/k", "s3://dst/k"]);
+        assert!(config.enable_default_checksum);
+        assert!(config.full_object_checksum);
+        assert!(!config.full_object_checksum_by_default);
+        config.target_client_config.as_mut().unwrap().endpoint_url =
+            Some("https://my.endpoint.local".to_string());
+
+        config.disable_default_checksum_if_custom_endpoint().await;
+
+        // Only the default algorithm is removed, as with --target-endpoint-url.
+        assert!(!config.enable_default_checksum);
+        assert_eq!(config.additional_checksum_algorithm, None);
+        assert!(config.full_object_checksum);
     }
 }

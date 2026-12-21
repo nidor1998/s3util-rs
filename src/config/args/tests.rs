@@ -2414,6 +2414,7 @@ mod tests {
         assert!(!config.full_object_checksum);
         assert!(!config.enable_default_checksum);
         assert!(!config.additional_checksum_mode_by_default);
+        assert!(!config.full_object_checksum_by_default);
         for client_config in [&config.source_client_config, &config.target_client_config]
             .into_iter()
             .flatten()
@@ -2435,6 +2436,7 @@ mod tests {
         );
         assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
         assert!(config.full_object_checksum);
+        assert!(config.full_object_checksum_by_default);
         assert!(config.enable_default_checksum);
         assert!(config.additional_checksum_mode_by_default);
         assert_eq!(

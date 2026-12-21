@@ -1122,6 +1122,7 @@ pub(crate) fn build_config_from_common(
 
     let mut enable_default_checksum = false;
     let mut additional_checksum_mode_by_default = false;
+    let mut full_object_checksum_by_default = false;
 
     let mut express_onezone_source = false;
     if let StoragePath::S3 { bucket, .. } = storage_path::parse_storage_path(source_str) {
@@ -1157,6 +1158,8 @@ pub(crate) fn build_config_from_common(
             // A general purpose bucket without an algorithm gets the default one.
             enable_default_checksum = true;
             additional_checksum_algorithm = Some(ChecksumAlgorithm::Crc64Nvme);
+            // An explicit --full-object-checksum must survive the default being turned off.
+            full_object_checksum_by_default = !full_object_checksum;
             full_object_checksum = true;
             request_checksum_calculation = RequestChecksumCalculation::WhenSupported;
         }
@@ -1250,5 +1253,6 @@ pub(crate) fn build_config_from_common(
         disable_check_annotation_etag: common.disable_check_annotation_etag,
         enable_default_checksum,
         additional_checksum_mode_by_default,
+        full_object_checksum_by_default,
     })
 }

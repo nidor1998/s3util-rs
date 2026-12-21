@@ -417,6 +417,7 @@ mod tests {
             disable_check_annotation_etag: false,
             enable_default_checksum: false,
             additional_checksum_mode_by_default: false,
+            full_object_checksum_by_default: false,
         }
     }
 
