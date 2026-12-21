@@ -55,7 +55,8 @@ impl ClientConfig {
     /// Creates the S3 client used for `bucket`.
     ///
     /// Unlike `create_client()`, `s3.addressing_style = path` in the profile is not applied to
-    /// a bucket given as an ARN, which the SDK rejects with path-style addressing.
+    /// a bucket given as an ARN, which the SDK rejects with path-style addressing, or to an
+    /// access point alias, as access points support only virtual-hosted-style addressing.
     pub async fn create_client_for_bucket(&self, bucket: &str) -> Client {
         self.build_client(Some(bucket)).await
     }
@@ -80,14 +81,18 @@ impl ClientConfig {
     /// loaded from (the specified one, otherwise `AWS_PROFILE` or `default`) is read here.
     ///
     /// The profile setting is a preference shared by every command that uses the profile, so
-    /// it is ignored where the SDK rejects path-style addressing: with Transfer Acceleration
-    /// and with a bucket given as an ARN. `force_path_style` is explicit and is kept as is.
+    /// it is ignored where path-style addressing cannot be used: with Transfer Acceleration
+    /// and with a bucket given as an ARN, which the SDK rejects, and with an access point
+    /// alias, as access points support only virtual-hosted-style addressing.
+    /// `force_path_style` is explicit and is kept as is.
     async fn resolve_force_path_style(&self, bucket: Option<&str>) -> bool {
         if self.force_path_style {
             return true;
         }
 
-        if self.accelerate || bucket.is_some_and(is_arn_bucket) {
+        if self.accelerate
+            || bucket.is_some_and(|bucket| is_arn_bucket(bucket) || is_access_point_alias(bucket))
+        {
             return false;
         }
 
@@ -323,6 +328,12 @@ fn parse_s3_addressing_style(s3_settings: &str) -> Option<&str> {
 // Returns true if the bucket is given as an ARN, e.g. a Multi-Region Access Point.
 fn is_arn_bucket(bucket: &str) -> bool {
     bucket.starts_with("arn:")
+}
+
+// Returns true if the bucket is an access point alias. S3 reserves these bucket name suffixes
+// for the aliases of access points (`-s3alias`) and Object Lambda Access Points (`--ol-s3`).
+fn is_access_point_alias(bucket: &str) -> bool {
+    bucket.ends_with("-s3alias") || bucket.ends_with("--ol-s3")
 }
 
 // Resolves the endpoint URL in the same order as `aws_sdk_s3::config::Builder::from(&SdkConfig)`.
@@ -811,6 +822,37 @@ mod tests {
         assert!(
             client_config
                 .resolve_force_path_style(Some("my-bucket"))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn force_path_style_from_profile_ignored_with_access_point_alias() {
+        // Access points support only virtual-hosted-style addressing.
+        init_dummy_tracing_subscriber();
+
+        let client_config = test_config_profile_client_config("with_path_style");
+
+        for alias in [
+            "my-ap-0123456789abcdef0123456789abcd-s3alias",
+            "my-olap-0123456789abcdef0123456789--ol-s3",
+        ] {
+            assert!(
+                !client_config.resolve_force_path_style(Some(alias)).await,
+                "{alias}"
+            );
+        }
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("my-bucket"))
+                .await
+        );
+
+        let mut client_config = client_config;
+        client_config.force_path_style = true;
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("my-ap-0123456789abcdef0123456789abcd-s3alias"))
                 .await
         );
     }
