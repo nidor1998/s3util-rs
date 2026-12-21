@@ -634,16 +634,24 @@ mod tests {
         (config_file, credentials_file)
     }
 
-    /// The SDK lets `AWS_ENDPOINT_URL` override a profile's `endpoint_url`
-    /// and `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` drop both, so a test that
-    /// asserts on the endpoint read from a profile cannot run while either is
-    /// set. The variables are left alone: tests share the process environment.
+    /// The SDK lets `AWS_ENDPOINT_URL` and `AWS_ENDPOINT_URL_S3` override a
+    /// profile's `endpoint_url` and `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` drop
+    /// them all, so a test that asserts on the endpoint read from a profile
+    /// cannot run while any of them is set. The variables are left alone:
+    /// tests share the process environment.
     fn endpoint_url_set_by_environment() -> bool {
-        let set = ["AWS_ENDPOINT_URL", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some());
+        let set = [
+            "AWS_ENDPOINT_URL",
+            "AWS_ENDPOINT_URL_S3",
+            "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
         if set {
-            eprintln!("skipped: AWS_ENDPOINT_URL or AWS_IGNORE_CONFIGURED_ENDPOINT_URLS is set");
+            eprintln!(
+                "skipped: AWS_ENDPOINT_URL, AWS_ENDPOINT_URL_S3 or \
+                 AWS_IGNORE_CONFIGURED_ENDPOINT_URLS is set"
+            );
         }
         set
     }
