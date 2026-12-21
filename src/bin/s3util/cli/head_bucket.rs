@@ -22,7 +22,7 @@ pub async fn run_head_bucket(
     let bucket = args
         .bucket_name()
         .map_err(|e| anyhow::anyhow!("{}", e.trim_end()))?;
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     match api::head_bucket(&client, &bucket).await {
         Ok(out) => {

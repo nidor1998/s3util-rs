@@ -49,8 +49,20 @@ impl ClientConfig {
     }
 
     pub async fn create_client(&self) -> Client {
+        self.build_client(None).await
+    }
+
+    /// Creates the S3 client used for `bucket`.
+    ///
+    /// Unlike `create_client()`, `s3.addressing_style = path` in the profile is not applied to
+    /// a bucket given as an ARN, which the SDK rejects with path-style addressing.
+    pub async fn create_client_for_bucket(&self, bucket: &str) -> Client {
+        self.build_client(Some(bucket)).await
+    }
+
+    async fn build_client(&self, bucket: Option<&str>) -> Client {
         let mut config_builder = Builder::from(&self.load_sdk_config().await)
-            .force_path_style(self.resolve_force_path_style().await)
+            .force_path_style(self.resolve_force_path_style(bucket).await)
             .request_checksum_calculation(self.request_checksum_calculation)
             .accelerate(self.accelerate);
 
@@ -66,9 +78,17 @@ impl ClientConfig {
     ///
     /// The SDK does not read `addressing_style` by itself, so the profile the SDK config is
     /// loaded from (the specified one, otherwise `AWS_PROFILE` or `default`) is read here.
-    async fn resolve_force_path_style(&self) -> bool {
+    ///
+    /// The profile setting is a preference shared by every command that uses the profile, so
+    /// it is ignored where the SDK rejects path-style addressing: with Transfer Acceleration
+    /// and with a bucket given as an ARN. `force_path_style` is explicit and is kept as is.
+    async fn resolve_force_path_style(&self, bucket: Option<&str>) -> bool {
         if self.force_path_style {
             return true;
+        }
+
+        if self.accelerate || bucket.is_some_and(is_arn_bucket) {
+            return false;
         }
 
         // The same profile and files as `load_config_credential` gives to the SDK config loader.
@@ -298,6 +318,11 @@ fn parse_s3_addressing_style(s3_settings: &str) -> Option<&str> {
         let (key, value) = line.split_once('=')?;
         (key.trim() == "addressing_style").then(|| value.trim())
     })
+}
+
+// Returns true if the bucket is given as an ARN, e.g. a Multi-Region Access Point.
+fn is_arn_bucket(bucket: &str) -> bool {
+    bucket.starts_with("arn:")
 }
 
 // Resolves the endpoint URL in the same order as `aws_sdk_s3::config::Builder::from(&SdkConfig)`.
@@ -717,7 +742,7 @@ mod tests {
 
         let client_config = test_config_profile_client_config("with_path_style");
 
-        assert!(client_config.resolve_force_path_style().await);
+        assert!(client_config.resolve_force_path_style(None).await);
     }
 
     #[tokio::test]
@@ -726,15 +751,15 @@ mod tests {
 
         // `virtual` (and `auto`) keep the SDK default.
         let client_config = test_config_profile_client_config("with_virtual_style");
-        assert!(!client_config.resolve_force_path_style().await);
+        assert!(!client_config.resolve_force_path_style(None).await);
 
         // No `s3` settings in the profile.
         let client_config = test_config_profile_client_config("aws");
-        assert!(!client_config.resolve_force_path_style().await);
+        assert!(!client_config.resolve_force_path_style(None).await);
 
         // The profile does not exist.
         let client_config = test_config_profile_client_config("no_such_profile");
-        assert!(!client_config.resolve_force_path_style().await);
+        assert!(!client_config.resolve_force_path_style(None).await);
     }
 
     #[tokio::test]
@@ -744,7 +769,58 @@ mod tests {
         let mut client_config = test_config_profile_client_config("with_virtual_style");
         client_config.force_path_style = true;
 
-        assert!(client_config.resolve_force_path_style().await);
+        assert!(client_config.resolve_force_path_style(None).await);
+    }
+
+    #[tokio::test]
+    async fn force_path_style_from_profile_ignored_with_accelerate() {
+        // The SDK rejects path-style addressing with Transfer Acceleration.
+        init_dummy_tracing_subscriber();
+
+        let mut client_config = test_config_profile_client_config("with_path_style");
+        client_config.accelerate = true;
+
+        assert!(!client_config.resolve_force_path_style(None).await);
+        assert!(
+            !client_config
+                .resolve_force_path_style(Some("my-bucket"))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn force_path_style_from_profile_ignored_with_arn_bucket() {
+        // The SDK rejects path-style addressing with a bucket given as an ARN.
+        init_dummy_tracing_subscriber();
+
+        let client_config = test_config_profile_client_config("with_path_style");
+
+        assert!(
+            !client_config
+                .resolve_force_path_style(Some("arn:aws:s3::111111111111:accesspoint/xxxx.mrap"))
+                .await
+        );
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("my-bucket"))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn force_path_style_option_kept_with_accelerate_and_arn_bucket() {
+        // The explicit option is not overridden.
+        init_dummy_tracing_subscriber();
+
+        let mut client_config = test_config_profile_client_config("with_path_style");
+        client_config.force_path_style = true;
+        client_config.accelerate = true;
+
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("arn:aws:s3::111111111111:accesspoint/xxxx.mrap"))
+                .await
+        );
     }
 
     #[test]

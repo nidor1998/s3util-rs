@@ -22,7 +22,7 @@ pub async fn run_put_bucket_versioning(
         .bucket_name()
         .map_err(|e| anyhow::anyhow!("{}", e.trim_end()))?;
     let status = args.versioning_status();
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
     if args.dry_run {
         info!(bucket = %bucket, status = %status.as_str(), "[dry-run] would put bucket versioning.");
         return Ok(());

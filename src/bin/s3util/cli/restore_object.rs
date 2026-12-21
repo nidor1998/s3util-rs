@@ -36,7 +36,7 @@ pub async fn run_restore_object(
     }
     let restore_request = req.build();
 
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
     if args.dry_run {
         info!(
             bucket = %bucket,

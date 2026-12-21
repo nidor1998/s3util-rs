@@ -26,7 +26,7 @@ pub async fn run_list_object_annotations(
         .map_err(|e| anyhow::anyhow!("{}", e.trim_end()))?;
 
     let request_payer = client_config.request_payer.clone();
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     let params = ListObjectAnnotationsParams {
         bucket: &bucket,

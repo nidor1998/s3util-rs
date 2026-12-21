@@ -40,7 +40,7 @@ pub async fn run_create_bucket(
     let bucket_namespace = args.bucket_namespace.as_deref().map(BucketNamespace::from);
     let location_constraint = args.create_bucket_configuration.as_deref();
 
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     // PutBucketTagging replaces the whole tag set, so it must only follow a
     // create that made a new bucket. In us-east-1, CreateBucket answers 200

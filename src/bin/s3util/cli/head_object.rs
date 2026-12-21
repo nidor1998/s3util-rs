@@ -24,7 +24,7 @@ pub async fn run_head_object(
         .bucket_key()
         .map_err(|e| anyhow::anyhow!("{}", e.trim_end()))?;
 
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     let opts = HeadObjectOpts {
         version_id: args.source_version_id.clone(),

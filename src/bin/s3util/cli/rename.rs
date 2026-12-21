@@ -15,7 +15,7 @@ pub async fn run_rename(args: RenameArgs, client_config: ClientConfig) -> Result
         .target_bucket_key()
         .map_err(|e| anyhow::anyhow!("{}", e.trim_end()))?;
 
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&src_bucket).await;
 
     if args.dry_run {
         info!(

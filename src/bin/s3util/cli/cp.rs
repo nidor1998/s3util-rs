@@ -48,7 +48,7 @@ async fn target_exists(config: &Config) -> anyhow::Result<bool> {
             let target_client_config = config.target_client_config.as_ref().ok_or_else(|| {
                 anyhow::anyhow!("internal error: target_client_config missing for s3 target")
             })?;
-            let client = target_client_config.create_client().await;
+            let client = target_client_config.create_client_for_bucket(bucket).await;
             let opts = HeadObjectOpts {
                 version_id: None,
                 sse_c: config.target_sse_c.clone(),
