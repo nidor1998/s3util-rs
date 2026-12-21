@@ -99,6 +99,14 @@
 
 For object transfers in particular, `s3util` emphasizes high reliability, high performance, and advanced functionality: end-to-end checksum verification (ETag plus SHA256/SHA1/CRC32/CRC32C/CRC64NVME/SHA512/MD5/XXHASH128/XXHASH3/XXHASH64, composite or full-object), parallel multipart uploads and downloads, server-side copy, SSE-KMS and SSE-C (including SSE-C re-keying across copies), stdin/stdout streaming, tag and metadata preservation, rate-limited bandwidth control, and Express One Zone support. See [Features](#features) for the full list.
 
+**On Amazon S3, `cp` and `mv` verify transfers with CRC64NVME by default**, in addition to the ETag; no option is needed. Uploads from a local file or stdin are verified against the checksum calculated from the source; downloads and S3→S3 copies are verified against the checksum already stored on the source object.
+
+> **Note:** By default, this verification is **not performed** for an object already in S3 that has no comparable checksum:
+>
+> - **S3→S3**: the source object has no checksum, or its checksum is not a full object CRC64NVME checksum.
+> - **S3→Local/stdout**: the source object has no checksum, or only a composite one. A full object checksum of another algorithm (e.g., CRC32) is verified.
+>
+> Such an object is transferred without a warning about the missing checksum, and ETag verification still applies where possible. See [Additional checksum verification](#additional-checksum-verification-1) for the details and exceptions.
 
 ### API call volume
 
@@ -194,7 +202,7 @@ The features described below relate to the `cp` and `mv` subcommands. For detail
 
 When the source is a local file or stdin, `s3util` precalculates the ETag and the additional checksum, then compares them against the S3-reported values. A mismatch is treated as an **error** (the destination object is considered corrupted).
 
-With Amazon S3, an additional checksum (**CRC64NVME**, full object) is used by default, without any option — see [Additional checksum verification](#additional-checksum-verification-1). Use `--additional-checksum-algorithm` to choose another algorithm, or `--disable-default-checksum` to turn the default off.
+On Amazon S3, `cp` and `mv` also verify the transfer with an additional checksum (**CRC64NVME**, full object) by default, without any option. For downloads and S3→S3 copies, this requires a comparable checksum on the source object — see [Additional checksum verification](#additional-checksum-verification-1). Use `--additional-checksum-algorithm` to choose another algorithm, or `--disable-default-checksum` to turn the default off.
 
 For S3→S3 transfers, ETag and composite additional-checksum mismatches are downgraded to **warnings** (exit code 3), because differing multipart chunk sizes between source and destination legitimately produce different composite values. **Full-object** additional-checksum mismatches remain errors — chunk size cannot legitimately change a full-object checksum, so a mismatch indicates real corruption.
 
@@ -702,7 +710,12 @@ Exit codes: `0` success; `4` object/bucket/version not found (`NoSuchBucket` / `
 
 ### Additional checksum verification
 
+On Amazon S3, no option is needed for CRC64NVME verification; the options below choose another algorithm or also verify composite checksums.
+
 ```bash
+# Upload and verify with CRC64NVME (the default on Amazon S3)
+s3util cp ./release.tar.gz s3://my-bucket/releases/release.tar.gz
+
 # Upload with SHA256 additional checksum
 s3util cp --additional-checksum-algorithm SHA256 \
   ./release.tar.gz s3://my-bucket/releases/release.tar.gz
