@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.0] - 2026-12-21
 
 ### Added
 
@@ -34,6 +34,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the AWS SDK uses (`AWS_PROFILE` or `default`). It is ignored with `--source-accelerate` / `--target-accelerate`,
   for a bucket given as an ARN, and for an access point alias, where path-style addressing cannot be used.
 
+### Fixed
+
+- `cp` and `mv` to or from an access point for an Express One Zone directory bucket (a name ending in `--xa-s3`)
+  now treat it as Express One Zone storage, as they already did for the directory bucket itself (`--x-s3`).
+  Previously such an access point was handled as a general purpose bucket. The ETag of an Express One Zone object
+  is not an MD5 digest, so a good upload from a local file or stdin failed with "e_tag mismatch. file in the target
+  storage may be corrupted.", and a transfer from an S3 source ended with a warning (exit code 3), which kept `mv`
+  from deleting the source. These transfers now skip the MD5 ETag verification and get the Express One Zone
+  default `CRC64NVME` checksum. `--enable-sync-object-annotations` is now rejected for such an access point, as it
+  already was for a directory bucket. `rename` still requires the directory bucket name (`--x-s3`):
+  `RenameObject` is not among the operations an access point for a directory bucket offers.
+- S3-to-S3 `cp` and `mv` with `--auto-chunksize`, `--enable-additional-checksum` and
+  `--additional-checksum-algorithm` (with or without `--server-side-copy`) no longer fail with "multipart upload
+  size mismatch" when the source is a single-part object larger than `--multipart-chunksize` that has no checksum
+  of the chosen algorithm. `--auto-chunksize` sizes the first read from the source's first part, which for a
+  single-part object is the whole object, but the upload then fell back to parts of `--multipart-chunksize`, so
+  part 1 was counted at the full object's size and the size check aborted the upload. Such a source is now
+  planned as a single part of its full size, as it already was without `--additional-checksum-algorithm`.
+- `cp` and `mv` with `--server-side-copy` and `--source-request-payer` from a Requester Pays bucket no longer fail
+  with 403 (Access Denied) when `--target-request-payer` is not given. `CopyObject` and `UploadPartCopy` are sent
+  to the target bucket and carried only the target's request-payer setting, but S3 reads the source on their
+  behalf and requires `x-amz-request-payer` for it. The header is now sent on `CopyObject` and `UploadPartCopy`
+  when either `--source-request-payer` or `--target-request-payer` is given; requests that touch only the target
+  keep the target's setting.
+
+### Security
+
+- Updated `serde_json` to `v1.0.157` to address
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649).
+
 ### Changed
 
 - `--disable-additional-checksum-verify` no longer requires `--additional-checksum-algorithm`.
@@ -60,6 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       policy file argument of `put-bucket-policy` (`POLICY`)
 
   All other options are still read from their environment variables.
+
+- aws-sdk-s3 `v1.163.0 -> v1.166.0`
+- Updated other dependencies
 
 ## [1.12.2] - 2026-12-06
 
