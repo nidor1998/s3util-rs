@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Previously, such an ARN was rejected as an invalid path. It is handled in the same way as the access point name
   (`s3://my-access-point--apne1-az4--xa-s3/key`), in every subcommand.
   Only the access point name of the ARN is used; the region is taken from the usual configuration.
+- Path-style addressing is now also enabled by `s3.addressing_style = path` in the AWS config file, as the AWS CLI
+  does, so `--source-force-path-style` / `--target-force-path-style` is no longer needed with such a profile. The
+  setting is read from the profile specified by `--source-profile` / `--target-profile`, otherwise from the profile
+  the AWS SDK uses (`AWS_PROFILE` or `default`).
 
 ### Changed
 
