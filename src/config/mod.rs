@@ -88,11 +88,19 @@ impl Config {
             return;
         }
 
+        // A local or stdio side also has a client config, which is never used. It must not be
+        // probed: it would resolve an endpoint (and a region) from the default credential chain
+        // that has nothing to do with the S3 side.
         let mut has_custom_endpoint_url = false;
-        for client_config in [&self.source_client_config, &self.target_client_config]
-            .into_iter()
-            .flatten()
-        {
+        for (storage_path, client_config) in [
+            (&self.source, &self.source_client_config),
+            (&self.target, &self.target_client_config),
+        ] {
+            let (StoragePath::S3 { .. }, Some(client_config)) = (storage_path, client_config)
+            else {
+                continue;
+            };
+
             if client_config.has_custom_endpoint_url().await {
                 has_custom_endpoint_url = true;
                 break;
@@ -266,6 +274,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn custom_endpoint_of_local_side_keeps_default_checksum() {
+        // The client config of a local source or target is never used, so an endpoint URL
+        // it resolves (e.g. from the default profile) must not turn the default checksum off.
+        let mut config = build_config(&["./test_data/5byte.dat", "s3://dst/k"]);
+        if config
+            .target_client_config
+            .as_ref()
+            .unwrap()
+            .has_custom_endpoint_url()
+            .await
+        {
+            // AWS_ENDPOINT_URL or a profile endpoint is set in this environment.
+            return;
+        }
+        assert!(config.enable_default_checksum);
+        let additional_checksum_algorithm = config.additional_checksum_algorithm.clone();
+
+        config.source_client_config.as_mut().unwrap().endpoint_url =
+            Some("https://my.endpoint.local".to_string());
+        config.disable_default_checksum_if_custom_endpoint().await;
+
+        assert!(config.enable_default_checksum);
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            additional_checksum_algorithm
+        );
+
+        let mut config = build_config(&["s3://src/k", "./test_data/5byte.dat"]);
+        assert!(config.additional_checksum_mode_by_default);
+
+        config.target_client_config.as_mut().unwrap().endpoint_url =
+            Some("https://my.endpoint.local".to_string());
+        config.disable_default_checksum_if_custom_endpoint().await;
+
+        assert!(config.additional_checksum_mode_by_default);
+        assert!(config.additional_checksum_mode.is_some());
     }
 
     #[tokio::test]
