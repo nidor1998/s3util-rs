@@ -764,7 +764,7 @@ By default, `cp` and `mv` use an additional checksum (`CRC64NVME`, full object) 
 - **S3 → S3**: the target is uploaded with CRC64NVME and compared with the source object's CRC64NVME checksum, if it has one.
 - **S3 → Local/stdout**: a full object checksum of the source is compared with the one calculated from the downloaded data.
 
-A source object without a comparable checksum (none, another algorithm, or a composite checksum) is transferred without additional checksum verification and without a warning, so a default transfer does not call `GetObjectAttributes`. ETag verification is not affected. (With an explicit `--additional-checksum-algorithm`, or an Express One Zone target, a source object without a checksum of that algorithm is still reported with a warning.)
+A source object without a comparable checksum (none, a composite checksum, or, for S3 → S3, an algorithm other than CRC64NVME) is transferred without additional checksum verification and without a warning, so a default transfer does not call `GetObjectAttributes`. ETag verification is not affected. (With an explicit `--additional-checksum-algorithm`, or an Express One Zone target, a source object without a checksum of that algorithm is still reported with a warning.)
 
 The default is not used:
 

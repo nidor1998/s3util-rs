@@ -16,9 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       if it has one.
     - S3 to local or stdout: a full object checksum of the source is compared with the one calculated from the
       downloaded data.
-    - A source object without a comparable checksum (none, another algorithm, or composite) is transferred
-      without additional checksum verification and without a warning, so a default transfer does not need
-      `s3:GetObjectAttributes`.
+    - A source object without a comparable checksum (none, composite, or, for S3 to S3, an algorithm other than
+      CRC64NVME) is transferred without additional checksum verification and without a warning, so a default
+      transfer does not need `s3:GetObjectAttributes`.
     - Not used with `--additional-checksum-algorithm`, or when a custom endpoint is configured for the source or
       target (`--source-endpoint-url`/`--target-endpoint-url`, `AWS_ENDPOINT_URL`/`AWS_ENDPOINT_URL_S3`, or
       `endpoint_url` in the profile). S3 Express One Zone keeps its own default.
