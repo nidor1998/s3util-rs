@@ -238,6 +238,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 src_file.to_str().unwrap(),

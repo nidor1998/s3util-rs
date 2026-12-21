@@ -26,7 +26,7 @@ pub async fn run_put_bucket_request_payment(
     let cfg = RequestPaymentConfiguration::builder()
         .payer(payer.clone())
         .build()?;
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
     if args.dry_run {
         info!(
             bucket = %bucket,

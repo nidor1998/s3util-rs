@@ -62,7 +62,7 @@ pub async fn run_put_object_annotation(
     let crc64 = annotation::crc64nvme_base64(&payload);
     let request_payer = client_config.request_payer.clone();
 
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     if args.dry_run {
         info!(

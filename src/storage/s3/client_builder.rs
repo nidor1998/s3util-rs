@@ -4,6 +4,7 @@ use aws_config::{BehaviorVersion, ConfigLoader};
 use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::Builder;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,7 +12,9 @@ use crate::config::ClientConfig;
 use aws_smithy_runtime_api::client::stalled_stream_protection::StalledStreamProtectionConfig;
 use aws_smithy_types::timeout::TimeoutConfig;
 use aws_types::SdkConfig;
+use aws_types::os_shim_internal::{Env, Fs};
 use aws_types::region::Region;
+use aws_types::service_config::ServiceConfigKey;
 
 /// Build an `EnvConfigFiles` that reflects any user-provided `--aws-config-file`
 /// and `--aws-shared-credentials-file` overrides, falling back to system defaults
@@ -37,9 +40,30 @@ fn build_profile_files(
 }
 
 impl ClientConfig {
+    /// Returns true if the S3 client built from this config uses a custom endpoint URL.
+    ///
+    /// Besides `endpoint_url` of this config, this covers the endpoints the SDK loads by itself:
+    /// `AWS_ENDPOINT_URL`/`AWS_ENDPOINT_URL_S3` and `endpoint_url` in the profile.
+    pub async fn has_custom_endpoint_url(&self) -> bool {
+        resolve_endpoint_url(&self.load_sdk_config().await).is_some()
+    }
+
     pub async fn create_client(&self) -> Client {
+        self.build_client(None).await
+    }
+
+    /// Creates the S3 client used for `bucket`.
+    ///
+    /// Unlike `create_client()`, `s3.addressing_style = path` in the profile is not applied to
+    /// a bucket given as an ARN, which the SDK rejects with path-style addressing, or to an
+    /// access point alias, as access points support only virtual-hosted-style addressing.
+    pub async fn create_client_for_bucket(&self, bucket: &str) -> Client {
+        self.build_client(Some(bucket)).await
+    }
+
+    async fn build_client(&self, bucket: Option<&str>) -> Client {
         let mut config_builder = Builder::from(&self.load_sdk_config().await)
-            .force_path_style(self.force_path_style)
+            .force_path_style(self.resolve_force_path_style(bucket).await)
             .request_checksum_calculation(self.request_checksum_calculation)
             .accelerate(self.accelerate);
 
@@ -48,6 +72,52 @@ impl ClientConfig {
         }
 
         Client::from_conf(config_builder.build())
+    }
+
+    /// Returns true if path-style addressing is requested by `force_path_style` of this config
+    /// or by `s3.addressing_style = path` in the profile.
+    ///
+    /// The SDK does not read `addressing_style` by itself, so the profile the SDK config is
+    /// loaded from (the specified one, otherwise `AWS_PROFILE` or `default`) is read here.
+    ///
+    /// The profile setting is a preference shared by every command that uses the profile, so
+    /// it is ignored where path-style addressing cannot be used: with Transfer Acceleration
+    /// and with a bucket given as an ARN, which the SDK rejects, and with an access point
+    /// alias, as access points support only virtual-hosted-style addressing.
+    /// `force_path_style` is explicit and is kept as is.
+    async fn resolve_force_path_style(&self, bucket: Option<&str>) -> bool {
+        if self.force_path_style {
+            return true;
+        }
+
+        if self.accelerate
+            || bucket.is_some_and(|bucket| is_arn_bucket(bucket) || is_access_point_alias(bucket))
+        {
+            return false;
+        }
+
+        // The same profile and files as `load_config_credential` gives to the SDK config loader.
+        let (profile_name, profile_files) = match &self.credential {
+            crate::types::S3Credentials::Profile(profile_name) => {
+                (Some(Cow::Owned(profile_name.clone())), self.profile_files())
+            }
+            crate::types::S3Credentials::FromEnvironment => (None, self.profile_files()),
+            _ => (None, None),
+        };
+        let profile_files = profile_files.unwrap_or_default();
+
+        // An unreadable or invalid config file is reported by the SDK when it matters.
+        let Ok(profile_set) =
+            aws_config::profile::load(&Fs::real(), &Env::real(), &profile_files, profile_name)
+                .await
+        else {
+            return false;
+        };
+
+        profile_set
+            .get("s3")
+            .and_then(parse_s3_addressing_style)
+            .is_some_and(|addressing_style| addressing_style.eq_ignore_ascii_case("path"))
     }
 
     async fn load_sdk_config(&self) -> SdkConfig {
@@ -246,6 +316,45 @@ impl ClientConfig {
     }
 }
 
+// Extracts `addressing_style` from the nested `s3` settings of a profile, which the SDK keeps
+// as raw `key = value` lines.
+fn parse_s3_addressing_style(s3_settings: &str) -> Option<&str> {
+    s3_settings.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "addressing_style").then(|| value.trim())
+    })
+}
+
+// Returns true if the bucket is given as an ARN, e.g. a Multi-Region Access Point.
+fn is_arn_bucket(bucket: &str) -> bool {
+    bucket.starts_with("arn:")
+}
+
+// Returns true if the bucket is an access point alias. S3 reserves these bucket name suffixes
+// for the aliases of access points (`-s3alias`) and Object Lambda Access Points (`--ol-s3`).
+fn is_access_point_alias(bucket: &str) -> bool {
+    bucket.ends_with("-s3alias") || bucket.ends_with("--ol-s3")
+}
+
+// Resolves the endpoint URL in the same order as `aws_sdk_s3::config::Builder::from(&SdkConfig)`.
+fn resolve_endpoint_url(sdk_config: &SdkConfig) -> Option<String> {
+    if sdk_config.get_origin("endpoint_url").is_client_config() {
+        return sdk_config.endpoint_url().map(str::to_string);
+    }
+
+    let service_config_key = ServiceConfigKey::builder()
+        .service_id("S3")
+        .env("AWS_ENDPOINT_URL")
+        .profile("endpoint_url")
+        .build()
+        .expect("all fields are set");
+
+    sdk_config
+        .service_config()
+        .and_then(|service_config| service_config.load_config(service_config_key))
+        .or_else(|| sdk_config.endpoint_url().map(str::to_string))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +363,25 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Semaphore;
     use tracing_subscriber::EnvFilter;
+
+    #[test]
+    fn resolve_endpoint_url_without_endpoint_url() {
+        let sdk_config = SdkConfig::builder().build();
+
+        assert_eq!(resolve_endpoint_url(&sdk_config), None);
+    }
+
+    #[test]
+    fn resolve_endpoint_url_with_endpoint_url() {
+        let sdk_config = SdkConfig::builder()
+            .endpoint_url("https://my.endpoint.local")
+            .build();
+
+        assert_eq!(
+            resolve_endpoint_url(&sdk_config),
+            Some("https://my.endpoint.local".to_string())
+        );
+    }
 
     /// Scoped guard that sets an environment variable for the lifetime of the
     /// guard and restores the previous value (or removes the variable) on drop.
@@ -322,6 +450,8 @@ mod tests {
             accelerate: false,
             request_payer: None,
         };
+
+        assert!(client_config.has_custom_endpoint_url().await);
 
         let client = client_config.create_client().await;
 
@@ -515,16 +645,24 @@ mod tests {
         (config_file, credentials_file)
     }
 
-    /// The SDK lets `AWS_ENDPOINT_URL` override a profile's `endpoint_url`
-    /// and `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` drop both, so a test that
-    /// asserts on the endpoint read from a profile cannot run while either is
-    /// set. The variables are left alone: tests share the process environment.
+    /// The SDK lets `AWS_ENDPOINT_URL` and `AWS_ENDPOINT_URL_S3` override a
+    /// profile's `endpoint_url` and `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` drop
+    /// them all, so a test that asserts on the endpoint read from a profile
+    /// cannot run while any of them is set. The variables are left alone:
+    /// tests share the process environment.
     fn endpoint_url_set_by_environment() -> bool {
-        let set = ["AWS_ENDPOINT_URL", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some());
+        let set = [
+            "AWS_ENDPOINT_URL",
+            "AWS_ENDPOINT_URL_S3",
+            "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
         if set {
-            eprintln!("skipped: AWS_ENDPOINT_URL or AWS_IGNORE_CONFIGURED_ENDPOINT_URLS is set");
+            eprintln!(
+                "skipped: AWS_ENDPOINT_URL, AWS_ENDPOINT_URL_S3 or \
+                 AWS_IGNORE_CONFIGURED_ENDPOINT_URLS is set"
+            );
         }
         set
     }
@@ -584,6 +722,172 @@ mod tests {
             sdk_config.endpoint_url(),
             Some("http://explicit.endpoint.local")
         );
+    }
+
+    fn test_config_profile_client_config(profile: &str) -> ClientConfig {
+        profile_client_config(
+            std::path::Path::new("./test_data/test_config/config"),
+            std::path::Path::new("./test_data/test_config/credentials"),
+            profile,
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn create_client_from_profile_with_services_endpoint_url() {
+        // `--source-profile`/`--target-profile` must select the profile for the whole
+        // SDK config, not only for the credentials and the region. Otherwise
+        // `endpoint_url` in the `[services ...]` section the profile refers to is ignored.
+        if endpoint_url_set_by_environment() {
+            return;
+        }
+        init_dummy_tracing_subscriber();
+
+        let client_config = test_config_profile_client_config("with_services");
+
+        let sdk_config = client_config.load_sdk_config().await;
+
+        assert_eq!(
+            resolve_endpoint_url(&sdk_config),
+            Some("https://services.endpoint.local".to_string())
+        );
+        assert!(client_config.has_custom_endpoint_url().await);
+    }
+
+    #[tokio::test]
+    async fn force_path_style_from_profile_addressing_style() {
+        // `s3.addressing_style = path` in the profile is honored, as the AWS CLI does.
+        init_dummy_tracing_subscriber();
+
+        let client_config = test_config_profile_client_config("with_path_style");
+
+        assert!(client_config.resolve_force_path_style(None).await);
+    }
+
+    #[tokio::test]
+    async fn force_path_style_not_set_by_other_addressing_styles() {
+        init_dummy_tracing_subscriber();
+
+        // `virtual` (and `auto`) keep the SDK default.
+        let client_config = test_config_profile_client_config("with_virtual_style");
+        assert!(!client_config.resolve_force_path_style(None).await);
+
+        // No `s3` settings in the profile.
+        let client_config = test_config_profile_client_config("aws");
+        assert!(!client_config.resolve_force_path_style(None).await);
+
+        // The profile does not exist.
+        let client_config = test_config_profile_client_config("no_such_profile");
+        assert!(!client_config.resolve_force_path_style(None).await);
+    }
+
+    #[tokio::test]
+    async fn force_path_style_option_takes_precedence_over_profile() {
+        init_dummy_tracing_subscriber();
+
+        let mut client_config = test_config_profile_client_config("with_virtual_style");
+        client_config.force_path_style = true;
+
+        assert!(client_config.resolve_force_path_style(None).await);
+    }
+
+    #[tokio::test]
+    async fn force_path_style_from_profile_ignored_with_accelerate() {
+        // The SDK rejects path-style addressing with Transfer Acceleration.
+        init_dummy_tracing_subscriber();
+
+        let mut client_config = test_config_profile_client_config("with_path_style");
+        client_config.accelerate = true;
+
+        assert!(!client_config.resolve_force_path_style(None).await);
+        assert!(
+            !client_config
+                .resolve_force_path_style(Some("my-bucket"))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn force_path_style_from_profile_ignored_with_arn_bucket() {
+        // The SDK rejects path-style addressing with a bucket given as an ARN.
+        init_dummy_tracing_subscriber();
+
+        let client_config = test_config_profile_client_config("with_path_style");
+
+        assert!(
+            !client_config
+                .resolve_force_path_style(Some("arn:aws:s3::111111111111:accesspoint/xxxx.mrap"))
+                .await
+        );
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("my-bucket"))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn force_path_style_from_profile_ignored_with_access_point_alias() {
+        // Access points support only virtual-hosted-style addressing.
+        init_dummy_tracing_subscriber();
+
+        let client_config = test_config_profile_client_config("with_path_style");
+
+        for alias in [
+            "my-ap-0123456789abcdef0123456789abcd-s3alias",
+            "my-olap-0123456789abcdef0123456789--ol-s3",
+        ] {
+            assert!(
+                !client_config.resolve_force_path_style(Some(alias)).await,
+                "{alias}"
+            );
+        }
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("my-bucket"))
+                .await
+        );
+
+        let mut client_config = client_config;
+        client_config.force_path_style = true;
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("my-ap-0123456789abcdef0123456789abcd-s3alias"))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn force_path_style_option_kept_with_accelerate_and_arn_bucket() {
+        // The explicit option is not overridden.
+        init_dummy_tracing_subscriber();
+
+        let mut client_config = test_config_profile_client_config("with_path_style");
+        client_config.force_path_style = true;
+        client_config.accelerate = true;
+
+        assert!(
+            client_config
+                .resolve_force_path_style(Some("arn:aws:s3::111111111111:accesspoint/xxxx.mrap"))
+                .await
+        );
+    }
+
+    #[test]
+    fn parse_addressing_style_from_s3_settings() {
+        assert_eq!(
+            parse_s3_addressing_style("\naddressing_style = path"),
+            Some("path")
+        );
+        assert_eq!(
+            parse_s3_addressing_style("\nmax_concurrent_requests = 20\naddressing_style=virtual"),
+            Some("virtual")
+        );
+        assert_eq!(
+            parse_s3_addressing_style("\nmax_concurrent_requests = 20"),
+            None
+        );
+        assert_eq!(parse_s3_addressing_style(""), None);
     }
 
     #[tokio::test]

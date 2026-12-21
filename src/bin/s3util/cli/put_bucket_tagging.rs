@@ -24,7 +24,7 @@ pub async fn run_put_bucket_tagging(
     let tags = parse_tagging_to_tags(tagging_str)?;
     let tagging = Tagging::builder().set_tag_set(Some(tags)).build()?;
 
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     if args.dry_run {
         info!(bucket = %bucket, "[dry-run] would put bucket tagging.");

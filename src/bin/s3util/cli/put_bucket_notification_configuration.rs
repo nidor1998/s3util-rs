@@ -44,7 +44,7 @@ pub async fn run_put_bucket_notification_configuration(
         .with_context(|| format!("parsing JSON from {config_arg}"))?;
     let cfg = parsed.into_sdk()?;
 
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
     if args.dry_run {
         info!(bucket = %bucket, "[dry-run] would put bucket notification configuration.");
         return Ok(());

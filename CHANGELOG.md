@@ -9,14 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cp` and `mv` now use an additional checksum (CRC64NVME, full object checksum) by default with Amazon S3,
+  without any option.
+    - Local or stdin to S3: uploaded with CRC64NVME and compared with the checksum calculated from the source.
+    - S3 to S3: the target is uploaded with CRC64NVME and compared with the source object's CRC64NVME checksum,
+      if it has one.
+    - S3 to local or stdout: a full object checksum of the source is compared with the one calculated from the
+      downloaded data.
+    - A source object without a comparable checksum (none, composite, or, for S3 to S3, an algorithm other than
+      CRC64NVME) is transferred without additional checksum verification and without a warning, so a default
+      transfer does not need `s3:GetObjectAttributes`.
+    - Not used with `--additional-checksum-algorithm`, or when a custom endpoint is configured for the source or
+      target (`--source-endpoint-url`/`--target-endpoint-url`, `AWS_ENDPOINT_URL`/`AWS_ENDPOINT_URL_S3`, or
+      `endpoint_url` in the profile). S3 Express One Zone keeps its own default.
+- Added `--disable-default-checksum` (`cp`, `mv`) to turn the default off.
 - Support the ARN of an access point for directory buckets (Amazon S3 Express One Zone) as a source or target,
   e.g. `s3://arn:aws:s3express:ap-northeast-1:000000000000:accesspoint/my-access-point--apne1-az4--xa-s3/key`.
   Previously, such an ARN was rejected as an invalid path. It is handled in the same way as the access point name
   (`s3://my-access-point--apne1-az4--xa-s3/key`), in every subcommand.
   Only the access point name of the ARN is used; the region is taken from the usual configuration.
+- Path-style addressing is now also enabled by `s3.addressing_style = path` in the AWS config file, as the AWS CLI
+  does, so `--source-force-path-style` / `--target-force-path-style` is no longer needed with such a profile. The
+  setting is read from the profile specified by `--source-profile` / `--target-profile`, otherwise from the profile
+  the AWS SDK uses (`AWS_PROFILE` or `default`). It is ignored with `--source-accelerate` / `--target-accelerate`,
+  for a bucket given as an ARN, and for an access point alias, where path-style addressing cannot be used.
 
 ### Changed
 
+- `--disable-additional-checksum-verify` no longer requires `--additional-checksum-algorithm`.
+- A checksum mismatch of a local source file that was modified while it was uploaded is now reported as a
+  modification of the source ("the source object was modified during the transfer") instead of a corruption.
+  The command still fails, and `mv` keeps the source.
+- An S3 to S3 copy with `--enable-additional-checksum` and without `--additional-checksum-algorithm` no longer
+  ends with a warning (exit code 3) when the source object has no comparable checksum: the target now gets the
+  default CRC64NVME checksum, and a source object without it is copied without additional checksum
+  verification, as described above.
+- With `--disable-express-one-zone-additional-checksum`, a copy from a directory bucket to a general purpose
+  bucket now gets the default CRC64NVME checksum of the general purpose bucket; add
+  `--disable-default-checksum` to upload without any additional checksum.
 - [Breaking change] The following options are no longer read from environment variables. Their variable names are
   too generic: a shell, a CI system or another tool may set them for an unrelated purpose, which could silently
   change what s3util does (e.g. `DRY_RUN=true` turned a command into a no-op, and `POLICY=<file>` supplied the

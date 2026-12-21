@@ -189,7 +189,11 @@ pub struct CopyPhase {
 /// Run the copy pipeline (cancellation token, indicator, transfer dispatch,
 /// teardown). Returns enough state for callers (`run_cp`, `run_mv`) to decide
 /// what exit code to produce.
-pub async fn run_copy_phase(config: Config) -> Result<CopyPhase> {
+pub async fn run_copy_phase(mut config: Config) -> Result<CopyPhase> {
+    // A custom endpoint URL that is only known to the SDK (AWS_ENDPOINT_URL or the profile)
+    // turns the default additional checksum off, before anything is built from the config.
+    config.disable_default_checksum_if_custom_endpoint().await;
+
     let cancellation_token = create_pipeline_cancellation_token();
     ctrl_c_handler::spawn_ctrl_c_handler(cancellation_token.clone());
 

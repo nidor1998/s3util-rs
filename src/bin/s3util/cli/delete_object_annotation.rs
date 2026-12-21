@@ -31,7 +31,7 @@ pub async fn run_delete_object_annotation(
     annotation::validate_annotation_name(annotation_name)?;
 
     let request_payer = client_config.request_payer.clone();
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     if args.dry_run {
         info!(

@@ -70,14 +70,12 @@ pub async fn transfer(
     // Auto-detect checksum algorithm from HEAD. `additional_checksum_algorithm`
     // is rejected at CLI validation when the target is local, so only the mode
     // path applies.
-    let (detected_algorithm, source_additional_checksum) =
-        if config.additional_checksum_mode.is_some() {
-            detect_additional_checksum_with_head_object(&head_object_output)
-                .map(|(a, c)| (Some(a), Some(c)))
-                .unwrap_or((None, None))
-        } else {
-            (None, None)
-        };
+    // With the checksum mode only enabled by default, a composite checksum is
+    // not verified.
+    let (detected_algorithm, source_additional_checksum) = first_chunk::checksum_to_verify(
+        config,
+        detect_additional_checksum_with_head_object(&head_object_output),
+    );
 
     // Compute the first-chunk range. Returns None for objects below
     // `multipart_threshold` (or below 5 MiB absolute minimum) — in that case
@@ -547,6 +545,9 @@ mod tests {
             dry_run: false,
             enable_sync_object_annotations: false,
             disable_check_annotation_etag: false,
+            enable_default_checksum: false,
+            additional_checksum_mode_by_default: false,
+            full_object_checksum_by_default: false,
         }
     }
 

@@ -192,7 +192,9 @@ The features described below relate to the `cp` and `mv` subcommands. For detail
 
 ### Verifiable transfers
 
-When the source is a local file or stdin, `s3util` precalculates the ETag and — if `--additional-checksum-algorithm` is set — the additional checksum, then compares them against the S3-reported values. A mismatch is treated as an **error** (the destination object is considered corrupted).
+When the source is a local file or stdin, `s3util` precalculates the ETag and the additional checksum, then compares them against the S3-reported values. A mismatch is treated as an **error** (the destination object is considered corrupted).
+
+With Amazon S3, an additional checksum (**CRC64NVME**, full object) is used by default, without any option — see [Additional checksum verification](#additional-checksum-verification-1). Use `--additional-checksum-algorithm` to choose another algorithm, or `--disable-default-checksum` to turn the default off.
 
 For S3→S3 transfers, ETag and composite additional-checksum mismatches are downgraded to **warnings** (exit code 3), because differing multipart chunk sizes between source and destination legitimately produce different composite values. **Full-object** additional-checksum mismatches remain errors — chunk size cannot legitimately change a full-object checksum, so a mismatch indicates real corruption.
 
@@ -201,7 +203,7 @@ Supported algorithms:
 - **SHA256**, **SHA1**, **CRC32**, **CRC32C**, **CRC64NVME**, **SHA512**, **MD5**, **XXHASH128**, **XXHASH3**, **XXHASH64** via `--additional-checksum-algorithm`
 - Full-object and composite variants via `--full-object-checksum`
 
-Verification can be selectively disabled with `--disable-etag-verify`, `--disable-multipart-verify`, or `--disable-additional-checksum-verify` when working with S3-compatible stores that behave differently.
+Verification can be selectively disabled with `--disable-etag-verify`, `--disable-multipart-verify`, `--disable-additional-checksum-verify`, or `--disable-default-checksum` when working with S3-compatible stores that behave differently.
 
 ### Full multipart support
 
@@ -756,11 +758,29 @@ For single-part objects, the S3-reported ETag is the MD5 of the object. `s3util`
 
 ### Additional checksum verification
 
+By default, `cp` and `mv` use an additional checksum (`CRC64NVME`, full object) with Amazon S3, without any option:
+
+- **Local/stdin → S3**: the object is uploaded with CRC64NVME, and the checksum S3 reports is compared with the one calculated from the source.
+- **S3 → S3**: the target is uploaded with CRC64NVME and compared with the source object's CRC64NVME checksum, if it has one.
+- **S3 → Local/stdout**: a full object checksum of the source is compared with the one calculated from the downloaded data.
+
+A source object without a comparable checksum (none, a composite checksum, or, for S3 → S3, an algorithm other than CRC64NVME) is transferred without additional checksum verification and without a warning, so a default transfer does not call `GetObjectAttributes`. ETag verification is not affected. (With an explicit `--additional-checksum-algorithm`, or an Express One Zone target, a source object without a checksum of that algorithm is still reported with a warning.)
+
+The default is not used:
+
+- with `--additional-checksum-algorithm` (the given algorithm is used instead);
+- with `--disable-default-checksum`;
+- when a custom endpoint is configured for the source or target (`--source-endpoint-url`/`--target-endpoint-url`, `AWS_ENDPOINT_URL`/`AWS_ENDPOINT_URL_S3`, or `endpoint_url` in the profile), as S3-compatible storage may not support CRC64NVME;
+- with Express One Zone, which keeps its own default (see `--disable-express-one-zone-additional-checksum`).
+
 When `--additional-checksum-algorithm` is set, S3 stores the chosen algorithm's checksum alongside the object. Supported: `SHA256`, `SHA1`, `CRC32`, `CRC32C`, `CRC64NVME`, `SHA512`, `MD5`, `XXHASH128`, `XXHASH3`, `XXHASH64`.
 
 - `--full-object-checksum` forces the full-object variant (required for CRC64NVME; only CRC32/CRC32C/CRC64NVME support it, so it is incompatible with SHA1/SHA256/SHA512/MD5/XXHASH128/XXHASH3/XXHASH64).
-- `--enable-additional-checksum` on download tells S3 to return the additional checksum so `s3util` can verify it.
-- `--disable-additional-checksum-verify` uploads the additional checksum but skips local verification.
+- `--enable-additional-checksum` on download tells S3 to return the additional checksum so `s3util` can verify it. With Amazon S3 a full object checksum is already verified by default; this option additionally verifies a composite checksum (of a multipart upload), which calls `GetObjectAttributes`.
+- `--disable-additional-checksum-verify` uploads the additional checksum (the default one included) but skips verification; it also skips the additional checksum verification of a download.
+- `--disable-default-checksum` turns the default CRC64NVME checksum off.
+
+If a local source file is modified while it is uploaded, the checksum mismatch is reported as a modification of the source ("the source object was modified during the transfer") instead of a corruption. The command still fails: the object in the target storage does not match the source, so the transfer must be run again (`mv` does not delete the source).
 
 ### Auto chunksize
 
@@ -978,7 +998,7 @@ s3util cp -q ./artifact.tar.gz s3://my-bucket/artifacts/
 
 `s3util` has been tested with Amazon S3, including Express One Zone directory buckets. `s3util` has many end-to-end tests and unit tests, and they run every time a new version is released. None of those tests run against non-AWS S3-compatible stores.
 
-S3-compatible storage (MinIO, Wasabi, Cloudflare R2, Backblaze B2, Google Cloud Storage's S3 interop, and any other non-AWS implementation of the S3 API) is supported on a **best-effort basis**. Such services are generally usable via the endpoint and path-style flags (`--target-endpoint-url`, `--target-force-path-style`, etc. — which are also useful for AWS-internal scenarios such as FIPS endpoints and VPC endpoints), but they are not part of the test matrix, so behaviour can differ between services and change between releases.
+S3-compatible storage (MinIO, Wasabi, Cloudflare R2, Backblaze B2, Google Cloud Storage's S3 interop, and any other non-AWS implementation of the S3 API) is supported on a **best-effort basis**. Such services are generally usable via the endpoint and path-style flags (`--target-endpoint-url`, `--target-force-path-style`, etc. — which are also useful for AWS-internal scenarios such as FIPS endpoints and VPC endpoints; `endpoint_url` and `s3.addressing_style = path` of the AWS CLI profile are honored as well), but they are not part of the test matrix, so behaviour can differ between services and change between releases.
 
 This is a structural consequence of building on `aws-sdk-rust`, which is generated from AWS service models and assumes Amazon S3 semantics (checksum headers, endpoint resolution, signing variants, response schemas). Features that depend on AWS-specific semantics may be unavailable or behave differently against non-AWS endpoints — notably CRC64NVME checksums and newer S3 API additions, `rename` (which requires an S3 Express One Zone directory bucket), `restore-object`, the object-annotation subcommands, and parts of the bucket-configuration family, whose management APIs such services implement partially or not at all. Core object operations (`cp`, `mv`, `rm`, `head-object`, `presign`) are the most likely to work as documented.
 

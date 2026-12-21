@@ -96,6 +96,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -136,6 +137,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &source,
@@ -177,6 +179,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--source-version-id",
@@ -237,6 +240,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -300,6 +304,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",

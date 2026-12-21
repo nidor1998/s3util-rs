@@ -218,7 +218,7 @@ pub async fn run_get_object_annotation(
         .ok_or_else(|| anyhow::anyhow!("outfile is required"))?;
 
     let request_payer = client_config.request_payer.clone();
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
 
     let params = GetObjectAnnotationParams {
         bucket: &bucket,

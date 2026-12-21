@@ -29,6 +29,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -69,6 +70,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -109,6 +111,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -149,6 +152,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -189,6 +193,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -229,6 +234,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -268,6 +274,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -308,6 +315,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -348,6 +356,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -388,6 +397,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -428,6 +438,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -468,6 +479,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -507,6 +519,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -546,6 +559,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -585,6 +599,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -624,6 +639,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -663,6 +679,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -702,6 +719,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -741,6 +759,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -780,6 +799,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -823,6 +843,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -864,6 +885,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -909,6 +931,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -950,6 +973,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -991,6 +1015,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -1036,6 +1061,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -1093,6 +1119,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -1139,6 +1166,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -1193,6 +1221,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -1249,6 +1278,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -1296,6 +1326,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -1342,6 +1373,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -1388,6 +1420,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -1439,6 +1472,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -1499,6 +1533,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1516,6 +1551,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1555,6 +1591,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1572,6 +1609,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1611,6 +1649,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1628,6 +1667,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1667,6 +1707,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1684,6 +1725,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1723,6 +1765,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1740,6 +1783,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1779,6 +1823,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1796,6 +1841,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1833,6 +1879,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1849,6 +1896,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1887,6 +1935,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1903,6 +1952,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1941,6 +1991,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -1957,6 +2008,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -1995,6 +2047,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2011,6 +2064,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2049,6 +2103,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2065,6 +2120,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2103,6 +2159,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2119,6 +2176,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2157,6 +2215,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2174,6 +2233,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2211,6 +2271,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2227,6 +2288,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2265,6 +2327,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2282,6 +2345,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2319,6 +2383,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2335,6 +2400,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2373,6 +2439,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2390,6 +2457,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2427,6 +2495,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2443,6 +2512,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2481,6 +2551,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2498,6 +2569,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2535,6 +2607,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -2551,6 +2624,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -2592,6 +2666,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -2648,6 +2723,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -2691,6 +2767,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--max-parallel-uploads",
@@ -2734,6 +2811,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -2773,6 +2851,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -2787,6 +2866,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -2827,6 +2907,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -2848,6 +2929,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -2895,6 +2977,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -2909,6 +2992,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -2953,6 +3037,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 small_file.to_str().unwrap(),
@@ -2964,6 +3049,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &small_path,
@@ -2989,6 +3075,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 big_file.to_str().unwrap(),
@@ -3000,6 +3087,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &big_path,
@@ -3044,6 +3132,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -3092,6 +3181,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3109,6 +3199,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -3153,6 +3244,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3170,6 +3262,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -3214,6 +3307,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3231,6 +3325,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -3276,6 +3371,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3293,6 +3389,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -3338,6 +3435,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3355,6 +3453,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -3400,6 +3499,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3417,6 +3517,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -3506,6 +3607,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3528,6 +3630,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -3571,6 +3674,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3596,6 +3700,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -3639,6 +3744,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3664,6 +3770,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -3707,6 +3814,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3732,6 +3840,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -3775,6 +3884,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3800,6 +3910,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -3843,6 +3954,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3868,6 +3980,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -3911,6 +4024,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -3936,6 +4050,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -3990,6 +4105,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -4012,6 +4128,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--auto-chunksize",
@@ -4058,6 +4175,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4076,6 +4194,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -4118,6 +4237,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4136,6 +4256,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -4175,6 +4296,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4193,6 +4315,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -4246,6 +4369,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -4267,6 +4391,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -4328,6 +4453,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4339,6 +4465,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--max-parallel-uploads",
@@ -4382,6 +4509,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -4397,6 +4525,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -4460,6 +4589,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4478,6 +4608,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--disable-etag-verify",
@@ -4526,6 +4657,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -4541,6 +4673,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--disable-etag-verify",
@@ -4599,6 +4732,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4617,6 +4751,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--disable-multipart-verify",
@@ -4663,6 +4798,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4681,6 +4817,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--disable-multipart-verify",
@@ -4726,6 +4863,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -4737,6 +4875,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--disable-etag-verify",
@@ -4793,6 +4932,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -4846,6 +4986,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -4899,6 +5040,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -4952,6 +5094,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5005,6 +5148,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5058,6 +5202,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5112,6 +5257,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5165,6 +5311,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5218,6 +5365,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5271,6 +5419,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5324,6 +5473,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5377,6 +5527,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5431,6 +5582,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5484,6 +5636,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5537,6 +5690,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5590,6 +5744,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5643,6 +5798,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5696,6 +5852,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5762,6 +5919,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -5835,6 +5993,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -5887,6 +6046,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -5934,6 +6094,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -5981,6 +6142,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -6028,6 +6190,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -6075,6 +6238,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -6122,6 +6286,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--additional-checksum-algorithm",
@@ -6206,6 +6371,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -6257,6 +6423,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "-",
@@ -6313,6 +6480,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -6324,6 +6492,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -6375,6 +6544,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -6397,6 +6567,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -6452,6 +6623,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -6463,6 +6635,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 &s3_path,
@@ -6511,6 +6684,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 upload_file.to_str().unwrap(),
@@ -6522,6 +6696,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--disable-express-one-zone-additional-checksum",
@@ -6567,6 +6742,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -6621,6 +6797,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -6675,6 +6852,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -6729,6 +6907,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -6783,6 +6962,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -6837,6 +7017,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -6925,6 +7106,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -6952,6 +7134,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -6996,6 +7179,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -7018,6 +7202,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",
@@ -7062,6 +7247,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--multipart-threshold",
@@ -7089,6 +7275,7 @@ mod tests {
             .cp_test_data_s3_to_stdout(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--source-profile",
                 "s3util-e2e-test",
                 "--enable-additional-checksum",

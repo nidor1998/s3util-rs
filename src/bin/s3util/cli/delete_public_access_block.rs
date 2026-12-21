@@ -16,7 +16,7 @@ pub async fn run_delete_public_access_block(
     let bucket = args
         .bucket_name()
         .map_err(|e| anyhow::anyhow!("{}", e.trim_end()))?;
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
     if args.dry_run {
         info!(bucket = %bucket, "[dry-run] would delete public access block.");
         return Ok(());

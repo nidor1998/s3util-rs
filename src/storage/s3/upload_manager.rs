@@ -37,6 +37,7 @@ use crate::storage::{
     Storage, check_source_e_tag_unchanged, convert_copy_to_put_object_output,
     convert_copy_to_upload_part_output, get_range_from_content_range, parse_range_header_string,
 };
+use crate::types::SseCustomerKey;
 use crate::types::SyncStatistics::{
     ChecksumMismatch, ChecksumVerified, ETagMismatch, ETagVerified, SyncWarning,
 };
@@ -879,6 +880,8 @@ impl UploadManager {
         let source_local_storage = !source_remote_storage;
         let source_checksum = self.source_additional_checksum.clone();
         let source_storage_class = get_object_output_first_chunk.storage_class().cloned();
+        let local_source_state =
+            self.local_source_state(get_object_output_first_chunk.last_modified().copied());
 
         let upload_parts = if self.is_auto_chunksize_enabled() {
             self.upload_parts_with_auto_chunksize(
@@ -969,6 +972,7 @@ impl UploadManager {
                 target_checksum,
                 &source_e_tag,
                 source_remote_storage,
+                local_source_state,
             )
             .await?;
         }
@@ -1615,6 +1619,8 @@ impl UploadManager {
                 target_checksum,
                 &None,
                 false,
+                // stdin cannot be read again to tell whether it was modified.
+                None,
             )
             .await?;
         }
@@ -2291,6 +2297,8 @@ impl UploadManager {
         let source_local_storage = !source_remote_storage;
         let source_checksum = self.source_additional_checksum.clone();
         let source_storage_class = get_object_output.storage_class().cloned();
+        let local_source_state =
+            self.local_source_state(get_object_output.last_modified().copied());
         let source_version_id = get_object_output.version_id().map(|v| v.to_string());
 
         let buffer = if !self.config.server_side_copy {
@@ -2577,11 +2585,65 @@ impl UploadManager {
                 target_checksum,
                 &source_e_tag,
                 source_remote_storage,
+                local_source_state,
             )
             .await?;
         }
 
         Ok(put_object_output)
+    }
+
+    /// The last modified time and the size of the source, if it is a local file: the state to
+    /// compare with after the upload, to tell a modified file from a corrupted upload.
+    ///
+    /// `None` for an S3 source, and for stdin, which cannot be read again.
+    fn local_source_state(
+        &self,
+        source_last_modified: Option<DateTime>,
+    ) -> Option<(Option<DateTime>, u64)> {
+        if !self.source.is_local_storage() || self.config.is_stdio_source {
+            return None;
+        }
+
+        Some((source_last_modified, self.source_total_size?))
+    }
+
+    /// Returns whether the local source file is no longer the file that was read for the upload:
+    /// its last modified time or its size has changed, or it cannot be found anymore.
+    ///
+    /// A modification that keeps both the last modified time and the size is not detected.
+    async fn is_local_source_modified(
+        &self,
+        source_last_modified: Option<DateTime>,
+        source_content_length: u64,
+    ) -> bool {
+        let head_object_result = self
+            .source
+            .head_object(
+                &self.source_key,
+                None,
+                None,
+                None,
+                None,
+                SseCustomerKey { key: None },
+                None,
+            )
+            .await;
+
+        match head_object_result {
+            Ok(head_object_output) => {
+                head_object_output.last_modified().copied() != source_last_modified
+                    || head_object_output.content_length() != Some(source_content_length as i64)
+            }
+            Err(e) => {
+                debug!(
+                    key = &self.source_key,
+                    error = e.to_string(),
+                    "failed to get the state of the local source file. it is handled as modified."
+                );
+                true
+            }
+        }
     }
 
     async fn validate_checksum(
@@ -2591,6 +2653,7 @@ impl UploadManager {
         target_checksum: Option<String>,
         source_e_tag: &Option<String>,
         source_remote_storage: bool,
+        local_source_state: Option<(Option<DateTime>, u64)>,
     ) -> Result<()> {
         // Also check algorithm.is_some(): S3 sources without ChecksumMode::Enabled never
         // surface their stored checksum, so mode-only gating silently skipped verification.
@@ -2598,6 +2661,20 @@ impl UploadManager {
             || self.config.additional_checksum_algorithm.is_some())
             && source_checksum.is_none()
         {
+            // The default checksum was not asked for: a source object without a CRC64NVME
+            // checksum (an object uploaded before 2025, or with another algorithm) is
+            // transferred without additional checksum verification, and without a warning.
+            //
+            // The same applies to a target without an algorithm (an Express One Zone target
+            // with its default disabled) when the checksum mode was only enabled by default:
+            // the target calculates no additional checksum, and none was asked for.
+            if self.config.enable_default_checksum
+                || (self.config.additional_checksum_mode_by_default
+                    && self.config.additional_checksum_algorithm.is_none())
+            {
+                return Ok(());
+            }
+
             self.send_stats(SyncWarning {
                 key: key.to_string(),
             })
@@ -2656,6 +2733,29 @@ impl UploadManager {
                     //   - both sides are plain (non-composite) checksums — chunksize
                     //     differences cannot cause those to mismatch, so a mismatch is
                     //     real corruption.
+                    // The checksum of a local file is calculated before its body is read for
+                    // the upload, so the file may have been modified in between. Then the
+                    // mismatch is not a corruption. But the upload is already committed: the
+                    // object in the target storage does not match the source.
+                    if let Some((source_last_modified, source_content_length)) = local_source_state
+                    {
+                        if self
+                            .is_local_source_modified(source_last_modified, source_content_length)
+                            .await
+                        {
+                            warn!(
+                                key = &key,
+                                additional_checksum_algorithm = additional_checksum_algorithm,
+                                target_checksum = target_checksum,
+                                source_checksum = source_checksum,
+                                "additional checksum mismatch. \
+                                 the source file was modified during the transfer. \
+                                 the object in the target storage does not match the source."
+                            );
+                            return Err(anyhow!(S3syncError::SourceObjectModifiedDuringUpload));
+                        }
+                    }
+
                     if !source_remote_storage
                         || (is_full_object_checksum(&Some(source_checksum.clone()))
                             && !checksum_shape_differs)
@@ -2966,6 +3066,128 @@ mod tests {
         })
         .await;
         assert!(part_stopped.is_ok());
+    }
+
+    // A part task that is already aborted: joining it yields a JoinError.
+    fn spawn_aborted_part_task() -> JoinHandle<Result<()>> {
+        let join_handle = task::spawn(async {
+            std::future::pending::<()>().await;
+            Ok(())
+        });
+        join_handle.abort();
+        join_handle
+    }
+
+    async fn take_failure_within_timeout(tasks: &mut UploadPartTasks) -> anyhow::Error {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some(error) = tasks.take_failure() {
+                    return error;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("take_failure() must report the failed part")
+    }
+
+    #[tokio::test]
+    async fn upload_part_tasks_take_failure_returns_none_while_parts_are_running() {
+        let mut tasks = UploadPartTasks::new();
+        assert!(tasks.take_failure().is_none());
+
+        let _stopped = spawn_never_ending_part_task(&mut tasks);
+        assert!(tasks.take_failure().is_none());
+    }
+
+    #[tokio::test]
+    async fn upload_part_tasks_take_failure_returns_task_error() {
+        let mut tasks = UploadPartTasks::new();
+        let _stopped = spawn_never_ending_part_task(&mut tasks);
+        tasks.push(task::spawn(async { Ok(()) }));
+        tasks.push(task::spawn(async { Err(anyhow!("upload_part() failed.")) }));
+
+        let error = take_failure_within_timeout(&mut tasks).await;
+
+        assert_eq!(error.to_string(), "upload_part() failed.");
+    }
+
+    #[tokio::test]
+    async fn upload_part_tasks_take_failure_returns_join_error() {
+        let mut tasks = UploadPartTasks::new();
+        let _stopped = spawn_never_ending_part_task(&mut tasks);
+        tasks.push(spawn_aborted_part_task());
+
+        let error = take_failure_within_timeout(&mut tasks).await;
+
+        assert!(error.is::<task::JoinError>());
+    }
+
+    #[tokio::test]
+    async fn upload_part_tasks_wait_for_failure_skips_finished_parts() {
+        let mut tasks = UploadPartTasks::new();
+        let _stopped = spawn_never_ending_part_task(&mut tasks);
+        tasks.push(task::spawn(async { Ok(()) }));
+        tasks.push(task::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Err(anyhow!("upload_part() failed."))
+        }));
+
+        let error =
+            tokio::time::timeout(std::time::Duration::from_secs(10), tasks.wait_for_failure())
+                .await
+                .expect("wait_for_failure() must report the failed part");
+
+        assert_eq!(error.to_string(), "upload_part() failed.");
+    }
+
+    #[tokio::test]
+    async fn upload_part_tasks_wait_for_failure_returns_join_error() {
+        let mut tasks = UploadPartTasks::new();
+        let _stopped = spawn_never_ending_part_task(&mut tasks);
+        tasks.push(spawn_aborted_part_task());
+
+        let error =
+            tokio::time::timeout(std::time::Duration::from_secs(10), tasks.wait_for_failure())
+                .await
+                .expect("wait_for_failure() must report the aborted part");
+
+        assert!(error.is::<task::JoinError>());
+    }
+
+    #[tokio::test]
+    async fn upload_part_tasks_wait_for_failure_never_returns_without_a_failure() {
+        let mut tasks = UploadPartTasks::new();
+        tasks.push(task::spawn(async { Ok(()) }));
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            tasks.wait_for_failure(),
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "no part failed, so nothing must be reported"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_part_task_error_names_a_join_error() {
+        let join_error = spawn_aborted_part_task().await.unwrap_err();
+
+        let error = stream_part_task_error(anyhow!(join_error));
+
+        assert_eq!(error.to_string(), "upload_parts_stream join failed");
+        assert!(error.is::<task::JoinError>());
+    }
+
+    #[tokio::test]
+    async fn stream_part_task_error_names_a_task_error() {
+        let error = stream_part_task_error(anyhow!("upload_part() failed."));
+
+        assert_eq!(error.to_string(), "upload_parts_stream task failed");
+        assert_eq!(error.root_cause().to_string(), "upload_part() failed.");
     }
 
     fn build_cp_config(extra_args: &[&str]) -> Config {
@@ -4125,7 +4347,8 @@ mod upload_error_path_tests {
     use super::*;
     use crate::config::args::{Commands, parse_from_args};
     use crate::storage::StorageTrait;
-    use crate::types::SseCustomerKey;
+    use crate::types::StoragePath;
+    use crate::types::error::is_source_object_modified_during_upload_error;
     use crate::types::token::create_pipeline_cancellation_token;
     use async_trait::async_trait;
     use aws_sdk_s3::operation::delete_object::DeleteObjectOutput;
@@ -5745,6 +5968,258 @@ mod upload_error_path_tests {
             }
         }
         assert!(saw_checksum_mismatch, "expected a ChecksumMismatch stat");
+    }
+
+    // A manager whose source is the local file at `source_path`.
+    async fn manager_with_local_file_source(source_path: &std::path::Path) -> TestManager {
+        use crate::storage::StorageFactory;
+        use crate::storage::local::LocalStorageFactory;
+
+        let addr = spawn_multipart_stub(MultipartStub::default());
+        let mut config = stub_endpoint_config(&addr);
+        config.additional_checksum_algorithm = Some(ChecksumAlgorithm::Crc64Nvme);
+        config.full_object_checksum = true;
+
+        let client = Arc::new(
+            config
+                .target_client_config
+                .clone()
+                .unwrap()
+                .create_client()
+                .await,
+        );
+        let (stats_sender, stats_receiver) = async_channel::unbounded();
+        let has_warning = Arc::new(AtomicBool::new(false));
+        let source = LocalStorageFactory::create(
+            config.clone(),
+            StoragePath::Local(".".into()),
+            create_pipeline_cancellation_token(),
+            stats_sender.clone(),
+            None,
+            None,
+            None,
+            has_warning.clone(),
+            None,
+        )
+        .await;
+
+        TestManager {
+            manager: UploadManager::new(
+                client,
+                config,
+                None,
+                create_pipeline_cancellation_token(),
+                stats_sender,
+                None,
+                None,
+                false,
+                source,
+                source_path.to_string_lossy().to_string(),
+                Some(5),
+                Some("AAAA".to_string()),
+                None,
+                has_warning.clone(),
+            ),
+            stats_receiver,
+            has_warning,
+        }
+    }
+
+    // The state of the local source file, as it is read for the upload.
+    async fn local_source_state(t: &TestManager) -> (Option<DateTime>, u64) {
+        let head = t
+            .manager
+            .source
+            .head_object(
+                &t.manager.source_key,
+                None,
+                None,
+                None,
+                None,
+                SseCustomerKey { key: None },
+                None,
+            )
+            .await
+            .unwrap();
+        (
+            head.last_modified().copied(),
+            head.content_length().unwrap() as u64,
+        )
+    }
+
+    #[tokio::test]
+    async fn checksum_mismatch_of_an_unchanged_local_file_is_a_mismatch_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        std::fs::write(&path, b"12345").unwrap();
+        let mut t = manager_with_local_file_source(&path).await;
+        let state = local_source_state(&t).await;
+
+        let err = t
+            .manager
+            .validate_checksum(
+                "key",
+                Some("AAAA".to_string()),
+                Some("BBBB".to_string()),
+                &None,
+                false,
+                Some(state),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(!is_source_object_modified_during_upload_error(&err));
+        assert!(
+            format!("{err:#}").contains("additional checksum mismatch"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    // The checksum of a local file is calculated before its body is read for the upload, so a
+    // file modified in between ends in a mismatch that is not a corruption.
+    #[tokio::test]
+    async fn checksum_mismatch_of_a_modified_local_file_reports_the_modification() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        std::fs::write(&path, b"12345").unwrap();
+        let mut t = manager_with_local_file_source(&path).await;
+        let state = local_source_state(&t).await;
+
+        // The size changes, whatever the resolution of the last modified time is.
+        std::fs::write(&path, b"1234567890").unwrap();
+
+        let err = t
+            .manager
+            .validate_checksum(
+                "key",
+                Some("AAAA".to_string()),
+                Some("BBBB".to_string()),
+                &None,
+                false,
+                Some(state),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            is_source_object_modified_during_upload_error(&err),
+            "unexpected error: {err:#}"
+        );
+
+        // A file that cannot be found anymore is handled as modified.
+        std::fs::remove_file(&path).unwrap();
+        let err = t
+            .manager
+            .validate_checksum(
+                "key",
+                Some("AAAA".to_string()),
+                Some("BBBB".to_string()),
+                &None,
+                false,
+                Some(state),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            is_source_object_modified_during_upload_error(&err),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    // Without the state of a local file (stdin, or an S3 source), a mismatch stays a mismatch.
+    #[tokio::test]
+    async fn checksum_mismatch_without_local_source_state_is_a_mismatch_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing");
+        let mut t = manager_with_local_file_source(&path).await;
+
+        let err = t
+            .manager
+            .validate_checksum(
+                "key",
+                Some("AAAA".to_string()),
+                Some("BBBB".to_string()),
+                &None,
+                false,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(!is_source_object_modified_during_upload_error(&err));
+    }
+
+    // Validates an object whose source has no checksum of the target algorithm, and returns
+    // whether a warning was reported.
+    async fn validate_checksum_without_source_checksum_warns(
+        modify_config: impl FnOnce(&mut Config),
+    ) -> bool {
+        let addr = spawn_multipart_stub(MultipartStub::default());
+        let mut config = stub_endpoint_config(&addr);
+        modify_config(&mut config);
+        let mut t = manager_with_full(
+            config,
+            None,
+            Some(8),
+            None,
+            create_pipeline_cancellation_token(),
+            ranged_source(RangedMode::Normal),
+        )
+        .await;
+
+        t.manager
+            .validate_checksum(
+                "key",
+                None,
+                Some("ZfX5vT9m/o8=".to_string()),
+                &Some("\"cafebabe\"".to_string()),
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+
+        t.has_warning.load(Ordering::SeqCst)
+    }
+
+    // The default checksum was not asked for, so a source object without CRC64NVME (an old
+    // object, or one with another algorithm) is not worth a warning.
+    #[tokio::test]
+    async fn validate_checksum_without_source_checksum_is_silent_with_default_checksum() {
+        assert!(
+            !validate_checksum_without_source_checksum_warns(|config| {
+                config.additional_checksum_algorithm = Some(ChecksumAlgorithm::Crc64Nvme);
+                config.additional_checksum_mode = Some(aws_sdk_s3::types::ChecksumMode::Enabled);
+                config.enable_default_checksum = true;
+            })
+            .await
+        );
+    }
+
+    // A target without an algorithm (an Express One Zone target with its default disabled)
+    // calculates no additional checksum: with the checksum mode only enabled by default,
+    // nothing was asked for, so there is nothing to warn about.
+    #[tokio::test]
+    async fn validate_checksum_without_algorithm_is_silent_with_mode_enabled_by_default() {
+        assert!(
+            !validate_checksum_without_source_checksum_warns(|config| {
+                config.additional_checksum_algorithm = None;
+                config.additional_checksum_mode = Some(aws_sdk_s3::types::ChecksumMode::Enabled);
+                config.additional_checksum_mode_by_default = true;
+            })
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_checksum_without_source_checksum_warns_with_explicit_algorithm() {
+        assert!(
+            validate_checksum_without_source_checksum_warns(|config| {
+                config.additional_checksum_algorithm = Some(ChecksumAlgorithm::Sha256);
+                config.additional_checksum_mode = Some(aws_sdk_s3::types::ChecksumMode::Enabled);
+                config.additional_checksum_mode_by_default = true;
+            })
+            .await
+        );
     }
 
     /// Two plain checksums that differ cannot be explained by chunking: that

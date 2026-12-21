@@ -364,6 +364,37 @@ pub async fn get_final_checksum(
     )
 }
 
+/// Returns whether the checksum of the source object is left unverified because the checksum
+/// mode was only enabled by default and the checksum is not a full object checksum.
+///
+/// A composite checksum needs the object parts from GetObjectAttributes, which a default
+/// transfer must not require (s3:GetObjectAttributes may not be granted).
+pub fn skip_composite_checksum(config: &Config, source_final_checksum: &Option<String>) -> bool {
+    config.additional_checksum_mode_by_default && !is_full_object_checksum(source_final_checksum)
+}
+
+/// Returns the algorithm and the checksum that a download from S3 is verified with, from the
+/// additional checksum detected on the source object.
+///
+/// Nothing is verified without the checksum mode, or with a checksum that
+/// [`skip_composite_checksum`] leaves unverified.
+pub fn checksum_to_verify(
+    config: &Config,
+    detected_checksum: Option<(ChecksumAlgorithm, String)>,
+) -> (Option<ChecksumAlgorithm>, Option<String>) {
+    if config.additional_checksum_mode.is_none() {
+        return (None, None);
+    }
+
+    match detected_checksum {
+        Some((_, checksum)) if skip_composite_checksum(config, &Some(checksum.clone())) => {
+            (None, None)
+        }
+        Some((algorithm, checksum)) => (Some(algorithm), Some(checksum)),
+        None => (None, None),
+    }
+}
+
 /// Build ObjectChecksum with correct object_parts populated.
 /// Ported from s3sync/src/pipeline/syncer.rs:1494-1547.
 #[allow(clippy::too_many_arguments)]
@@ -376,9 +407,20 @@ pub async fn build_object_checksum(
     checksum_algorithm: Option<&[ChecksumAlgorithm]>,
     final_checksum: Option<String>,
 ) -> Result<Option<ObjectChecksum>> {
+    // If the checksum mode was only enabled by default, only a full object checksum is
+    // verified: a composite checksum is handled as if the object had no additional checksum.
+    //
+    // The default algorithm (CRC64NVME) is always a full object checksum, so a source object
+    // without it has no object parts to look up either, whoever enabled the checksum mode:
+    // --enable-additional-checksum must not start to need s3:GetObjectAttributes because the
+    // target got the default algorithm.
+    let skip_composite_checksum = skip_composite_checksum(config, &final_checksum)
+        || (config.enable_default_checksum && !is_full_object_checksum(&final_checksum));
+
     let additional_checksum_algorithm = if let Some(algorithm) = checksum_algorithm {
         if algorithm.is_empty()
             || (config.additional_checksum_mode.is_none() && !target.is_local_storage())
+            || skip_composite_checksum
         {
             None
         } else {
@@ -390,7 +432,8 @@ pub async fn build_object_checksum(
     };
 
     // If additional_checksum_mode is not set, do not build object checksum regardless of the existence of checksum.
-    let checksum_algorithm = if config.additional_checksum_mode.is_none() {
+    let checksum_algorithm = if config.additional_checksum_mode.is_none() || skip_composite_checksum
+    {
         None
     } else {
         checksum_algorithm
@@ -758,6 +801,9 @@ mod tests {
             dry_run: false,
             enable_sync_object_annotations: false,
             disable_check_annotation_etag: false,
+            enable_default_checksum: false,
+            additional_checksum_mode_by_default: false,
+            full_object_checksum_by_default: false,
         }
     }
 
@@ -972,6 +1018,171 @@ mod tests {
         )
         .await;
         assert_eq!(r, None);
+    }
+
+    #[test]
+    fn skip_composite_checksum_test() {
+        let composite = Some("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=-2".to_string());
+        let full_object = Some("ZfX5vT9m/o8=".to_string());
+
+        let mut config = config_with_chunksize(8 * 1024 * 1024, 8 * 1024 * 1024, false);
+        config.additional_checksum_mode = Some(ChecksumMode::Enabled);
+
+        // Asked for by the user: a composite checksum is verified.
+        assert!(!skip_composite_checksum(&config, &composite));
+        assert!(!skip_composite_checksum(&config, &full_object));
+        assert!(!skip_composite_checksum(&config, &None));
+
+        // Only enabled by default: only a full object checksum is verified.
+        config.additional_checksum_mode_by_default = true;
+        assert!(skip_composite_checksum(&config, &composite));
+        assert!(!skip_composite_checksum(&config, &full_object));
+        assert!(skip_composite_checksum(&config, &None));
+    }
+
+    #[test]
+    fn checksum_to_verify_test() {
+        let composite = Some((
+            ChecksumAlgorithm::Sha256,
+            "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=-2".to_string(),
+        ));
+        let full_object = Some((ChecksumAlgorithm::Crc64Nvme, "ZfX5vT9m/o8=".to_string()));
+
+        let mut config = config_with_chunksize(8 * 1024 * 1024, 8 * 1024 * 1024, false);
+        config.additional_checksum_mode = Some(ChecksumMode::Enabled);
+        assert_eq!(
+            checksum_to_verify(&config, composite.clone()),
+            (
+                Some(ChecksumAlgorithm::Sha256),
+                Some("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=-2".to_string())
+            )
+        );
+        assert_eq!(checksum_to_verify(&config, None), (None, None));
+
+        config.additional_checksum_mode_by_default = true;
+        assert_eq!(checksum_to_verify(&config, composite), (None, None));
+        assert_eq!(
+            checksum_to_verify(&config, full_object),
+            (
+                Some(ChecksumAlgorithm::Crc64Nvme),
+                Some("ZfX5vT9m/o8=".to_string())
+            )
+        );
+        assert_eq!(checksum_to_verify(&config, None), (None, None));
+
+        // Without the checksum mode, nothing is verified.
+        config.additional_checksum_mode = None;
+        config.additional_checksum_mode_by_default = false;
+        assert_eq!(
+            checksum_to_verify(
+                &config,
+                Some((ChecksumAlgorithm::Crc64Nvme, "ZfX5vT9m/o8=".to_string()))
+            ),
+            (None, None)
+        );
+    }
+
+    // A default transfer must not need s3:GetObjectAttributes: the stub panics on it.
+    #[tokio::test]
+    async fn build_object_checksum_skips_parts_lookup_for_composite_checksum_by_default() {
+        let source = StubStorage::s3();
+        let get = GetObjectOutput::builder()
+            .content_length(100)
+            .e_tag("\"abc-2\"")
+            .checksum_sha256("v-2")
+            .build();
+
+        for target in [StubStorage::local(), StubStorage::s3()] {
+            let mut config = config_with_chunksize(8 * 1024 * 1024, 8 * 1024 * 1024, false);
+            config.additional_checksum_mode = Some(ChecksumMode::Enabled);
+            config.additional_checksum_mode_by_default = true;
+
+            // The source has a composite checksum, or none of the algorithm.
+            for final_checksum in [Some("v-2".to_string()), None] {
+                let oc = build_object_checksum(
+                    &source,
+                    &target,
+                    &config,
+                    "k",
+                    &get,
+                    Some(&[ChecksumAlgorithm::Sha256]),
+                    final_checksum,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(oc.checksum_algorithm, None);
+                assert_eq!(oc.final_checksum, None);
+                assert!(oc.object_parts.is_none());
+            }
+        }
+    }
+
+    // With --enable-additional-checksum and the default algorithm, the source is read with
+    // CRC64NVME, which has no object parts: a source without it must not need
+    // s3:GetObjectAttributes either (the stub panics on it).
+    #[tokio::test]
+    async fn build_object_checksum_skips_parts_lookup_for_default_algorithm() {
+        let source = StubStorage::s3();
+        let target = StubStorage::s3();
+        let mut config = config_with_chunksize(8 * 1024 * 1024, 8 * 1024 * 1024, false);
+        config.additional_checksum_mode = Some(ChecksumMode::Enabled);
+        config.additional_checksum_algorithm = Some(ChecksumAlgorithm::Crc64Nvme);
+        config.full_object_checksum = true;
+        config.enable_default_checksum = true;
+        let get = GetObjectOutput::builder()
+            .content_length(100)
+            .e_tag("\"abc-2\"")
+            .checksum_sha256("v-2")
+            .build();
+
+        let oc = build_object_checksum(
+            &source,
+            &target,
+            &config,
+            "k",
+            &get,
+            Some(&[ChecksumAlgorithm::Crc64Nvme]),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(oc.object_parts.is_none());
+        assert_eq!(oc.final_checksum, None);
+    }
+
+    // Asked for by the user, the object parts of a composite checksum are still looked up.
+    #[tokio::test]
+    async fn build_object_checksum_looks_up_parts_for_composite_checksum_when_enabled() {
+        let source = StubStorage::s3().with_object_parts_attributes(vec![
+            ObjectPartBuilder::default().size(60).build(),
+            ObjectPartBuilder::default().size(40).build(),
+        ]);
+        let target = StubStorage::local();
+        let mut config = config_with_chunksize(8 * 1024 * 1024, 8 * 1024 * 1024, false);
+        config.additional_checksum_mode = Some(ChecksumMode::Enabled);
+        let get = GetObjectOutput::builder()
+            .content_length(100)
+            .e_tag("\"abc-2\"")
+            .checksum_sha256("v-2")
+            .build();
+
+        let oc = build_object_checksum(
+            &source,
+            &target,
+            &config,
+            "k",
+            &get,
+            Some(&[ChecksumAlgorithm::Sha256]),
+            Some("v-2".to_string()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(oc.checksum_algorithm, Some(ChecksumAlgorithm::Sha256));
+        assert_eq!(oc.final_checksum, Some("v-2".to_string()));
+        assert_eq!(oc.object_parts.unwrap().len(), 2);
     }
 
     #[tokio::test]

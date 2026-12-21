@@ -63,14 +63,18 @@ impl StorageFactory for S3StorageFactory {
         has_warning: Arc<AtomicBool>,
         _object_to_list: Option<String>,
     ) -> Storage {
+        let client_config = client_config.as_ref().unwrap();
+        let client = match &path {
+            StoragePath::S3 { bucket, .. } => client_config.create_client_for_bucket(bucket).await,
+            _ => client_config.create_client().await,
+        };
+
         S3Storage::boxed_new(
             config,
             path,
             cancellation_token,
             stats_sender,
-            Some(Arc::new(
-                client_config.as_ref().unwrap().create_client().await,
-            )),
+            Some(Arc::new(client)),
             request_payer,
             rate_limit_bandwidth,
             has_warning,
@@ -1082,6 +1086,9 @@ mod tests {
             dry_run: false,
             enable_sync_object_annotations: false,
             disable_check_annotation_etag: false,
+            enable_default_checksum: false,
+            additional_checksum_mode_by_default: false,
+            full_object_checksum_by_default: false,
         };
         let (sender, _receiver) = async_channel::unbounded();
         S3Storage {
@@ -1137,6 +1144,18 @@ mod tests {
         assert_eq!(
             storage.generate_copy_source_key("k.txt", None),
             "arn:aws-us-gov:s3:us-gov-west-1:123456789012:accesspoint/my-ap/object/k.txt"
+        );
+    }
+
+    #[test]
+    fn copy_source_bucket_for_outposts_arn_without_access_point_appends_object() {
+        // Not a valid copy source for S3 on Outposts, but it must not be cut
+        // at a separator that is not there.
+        assert_eq!(
+            copy_source_bucket(
+                "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904"
+            ),
+            "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904/object"
         );
     }
 

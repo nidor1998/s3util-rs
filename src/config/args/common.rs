@@ -40,6 +40,7 @@ pub(crate) const DEFAULT_SERVER_SIDE_COPY: bool = false;
 pub(crate) const DEFAULT_DISABLE_MULTIPART_VERIFY: bool = false;
 pub(crate) const DEFAULT_DISABLE_ETAG_VERIFY: bool = false;
 pub(crate) const DEFAULT_DISABLE_ADDITIONAL_CHECKSUM_VERIFY: bool = false;
+pub(crate) const DEFAULT_DISABLE_DEFAULT_CHECKSUM: bool = false;
 pub(crate) const DEFAULT_ENABLE_ADDITIONAL_CHECKSUM: bool = false;
 pub(crate) const DEFAULT_PUT_LAST_MODIFIED_METADATA: bool = false;
 pub(crate) const DEFAULT_DISABLE_STALLED_STREAM_PROTECTION: bool = false;
@@ -244,6 +245,10 @@ This option cannot be used with SHA1/SHA256/SHA512/MD5/XXHASH128/XXHASH3/XXHASH6
     #[arg(long, env, default_value_t = DEFAULT_ENABLE_ADDITIONAL_CHECKSUM, help_heading = "Verification")]
     pub enable_additional_checksum: bool,
 
+    /// Disable default additional checksum(CRC64NVME), this option automatically enabled when source-endpoint-url or target-endpoint-url is specified.
+    #[arg(long, env, default_value_t = DEFAULT_DISABLE_DEFAULT_CHECKSUM, help_heading = "Verification")]
+    pub disable_default_checksum: bool,
+
     /// Disable multipart upload verification with ETag/additional checksum.
     #[arg(long, env, default_value_t = DEFAULT_DISABLE_MULTIPART_VERIFY, help_heading = "Verification")]
     pub disable_multipart_verify: bool,
@@ -252,7 +257,7 @@ This option cannot be used with SHA1/SHA256/SHA512/MD5/XXHASH128/XXHASH3/XXHASH6
     #[arg(long, env, default_value_t = DEFAULT_DISABLE_ETAG_VERIFY, help_heading = "Verification")]
     pub disable_etag_verify: bool,
 
-    #[arg(long, env, requires = "additional_checksum_algorithm", default_value_t = DEFAULT_DISABLE_ADDITIONAL_CHECKSUM_VERIFY, help_heading = "Verification",
+    #[arg(long, env, default_value_t = DEFAULT_DISABLE_ADDITIONAL_CHECKSUM_VERIFY, help_heading = "Verification",
     long_help=r#"Disable additional checksum verification
 But use additional checksum for upload (The hash value is stored in the target object)."#)]
     pub disable_additional_checksum_verify: bool,
@@ -1108,24 +1113,39 @@ pub(crate) fn build_config_from_common(
     let source_str = source.as_deref().unwrap_or("");
     let target_str = target.as_deref().unwrap_or("");
 
+    // The default additional checksum (CRC64NVME) is for Amazon S3 only: S3-compatible storage
+    // may not support it. An endpoint URL that is not visible here (AWS_ENDPOINT_URL or the
+    // profile) turns it off later, in Config::disable_default_checksum_if_custom_endpoint().
+    let default_checksum_disabled = common.source_endpoint_url.is_some()
+        || common.target_endpoint_url.is_some()
+        || common.disable_default_checksum;
+
+    let mut enable_default_checksum = false;
+    let mut additional_checksum_mode_by_default = false;
+    let mut full_object_checksum_by_default = false;
+
     let mut express_onezone_source = false;
     if let StoragePath::S3 { bucket, .. } = storage_path::parse_storage_path(source_str) {
-        if super::is_express_onezone_storage(&bucket)
-            && !common.disable_express_one_zone_additional_checksum
-        {
+        if super::is_express_onezone_storage(&bucket) {
+            if !common.disable_express_one_zone_additional_checksum {
+                checksum_mode = Some(ChecksumMode::Enabled);
+                express_onezone_source = true;
+            }
+        } else if !default_checksum_disabled {
+            additional_checksum_mode_by_default = checksum_mode.is_none();
             checksum_mode = Some(ChecksumMode::Enabled);
-            express_onezone_source = true;
         }
     }
 
     let mut request_checksum_calculation = RequestChecksumCalculation::WhenRequired;
     if let StoragePath::S3 { bucket, .. } = storage_path::parse_storage_path(target_str) {
+        let express_onezone_target = super::is_express_onezone_storage(&bucket);
         // An Express One Zone object has no ETag that can be verified, so a copy
         // from or to a directory bucket is verified with CRC64NVME, the checksum
         // such a bucket stores by default. Without an algorithm a copy from a
         // directory bucket to a general purpose bucket would not be verified at
         // all, and would end with a warning every time.
-        if (super::is_express_onezone_storage(&bucket) || express_onezone_source)
+        if (express_onezone_target || express_onezone_source)
             && additional_checksum_algorithm.is_none()
             && !common.disable_express_one_zone_additional_checksum
         {
@@ -1133,6 +1153,14 @@ pub(crate) fn build_config_from_common(
             full_object_checksum = true;
             request_checksum_calculation = RequestChecksumCalculation::WhenSupported;
         } else if additional_checksum_algorithm.is_some() {
+            request_checksum_calculation = RequestChecksumCalculation::WhenSupported;
+        } else if !express_onezone_target && !default_checksum_disabled {
+            // A general purpose bucket without an algorithm gets the default one.
+            enable_default_checksum = true;
+            additional_checksum_algorithm = Some(ChecksumAlgorithm::Crc64Nvme);
+            // An explicit --full-object-checksum must survive the default being turned off.
+            full_object_checksum_by_default = !full_object_checksum;
+            full_object_checksum = true;
             request_checksum_calculation = RequestChecksumCalculation::WhenSupported;
         }
     }
@@ -1223,5 +1251,8 @@ pub(crate) fn build_config_from_common(
         dry_run: common.dry_run,
         enable_sync_object_annotations: common.enable_sync_object_annotations,
         disable_check_annotation_etag: common.disable_check_annotation_etag,
+        enable_default_checksum,
+        additional_checksum_mode_by_default,
+        full_object_checksum_by_default,
     })
 }

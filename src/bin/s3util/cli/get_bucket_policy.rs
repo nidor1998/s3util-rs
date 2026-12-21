@@ -29,7 +29,7 @@ pub async fn run_get_bucket_policy(
     let bucket = args
         .bucket_name()
         .map_err(|e| anyhow::anyhow!("{}", e.trim_end()))?;
-    let client = client_config.create_client().await;
+    let client = client_config.create_client_for_bucket(&bucket).await;
     match api::get_bucket_policy(&client, &bucket).await {
         Ok(out) => {
             let pretty = if args.policy_only {
