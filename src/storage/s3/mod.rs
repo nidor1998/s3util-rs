@@ -1082,6 +1082,8 @@ mod tests {
             dry_run: false,
             enable_sync_object_annotations: false,
             disable_check_annotation_etag: false,
+            enable_default_checksum: false,
+            additional_checksum_mode_by_default: false,
         };
         let (sender, _receiver) = async_channel::unbounded();
         S3Storage {
@@ -1137,6 +1139,18 @@ mod tests {
         assert_eq!(
             storage.generate_copy_source_key("k.txt", None),
             "arn:aws-us-gov:s3:us-gov-west-1:123456789012:accesspoint/my-ap/object/k.txt"
+        );
+    }
+
+    #[test]
+    fn copy_source_bucket_for_outposts_arn_without_access_point_appends_object() {
+        // Not a valid copy source for S3 on Outposts, but it must not be cut
+        // at a separator that is not there.
+        assert_eq!(
+            copy_source_bucket(
+                "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904"
+            ),
+            "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01ac5d28a6a232904/object"
         );
     }
 

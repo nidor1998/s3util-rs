@@ -2276,8 +2276,27 @@ mod tests {
         ))
         .unwrap();
 
+        // Without the Express One Zone default, the general purpose target gets the default
+        // additional checksum, like any other general purpose bucket.
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert!(config.enable_default_checksum);
+        assert_eq!(config.additional_checksum_mode, None);
+
+        let config = build_config_from_args(args_with_extra(
+            "s3://src--usw2-az1--x-s3/k",
+            "s3://dst/k",
+            &[
+                "--disable-express-one-zone-additional-checksum",
+                "--disable-default-checksum",
+            ],
+        ))
+        .unwrap();
         assert_eq!(config.additional_checksum_algorithm, None);
         assert_eq!(config.additional_checksum_mode, None);
+        assert!(!config.enable_default_checksum);
     }
 
     #[test]
@@ -2377,11 +2396,299 @@ mod tests {
         }
     }
 
+    // ----- default additional checksum (CRC64NVME) -----
+
+    use aws_sdk_s3::types::ChecksumMode;
+    use aws_smithy_types::checksum_config::RequestChecksumCalculation;
+
+    fn local_target() -> (tempfile::TempDir, String) {
+        // The target's parent directory must exist, and `/tmp` does not on Windows.
+        let tmp = tempfile::tempdir().unwrap();
+        let dst = tmp.path().join("target").to_string_lossy().to_string();
+        (tmp, dst)
+    }
+
+    fn assert_default_checksum_off(config: &Config) {
+        assert_eq!(config.additional_checksum_algorithm, None);
+        assert_eq!(config.additional_checksum_mode, None);
+        assert!(!config.full_object_checksum);
+        assert!(!config.enable_default_checksum);
+        assert!(!config.additional_checksum_mode_by_default);
+        for client_config in [&config.source_client_config, &config.target_client_config]
+            .into_iter()
+            .flatten()
+        {
+            assert_eq!(
+                client_config.request_checksum_calculation,
+                RequestChecksumCalculation::WhenRequired
+            );
+        }
+    }
+
     #[test]
-    fn general_purpose_buckets_do_not_get_a_default_checksum_algorithm() {
+    fn default_checksum_s3_to_s3() {
         let config = build_config_from_args(args_with("s3://src/k", "s3://dst/k")).unwrap();
 
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert!(config.full_object_checksum);
+        assert!(config.enable_default_checksum);
+        assert!(config.additional_checksum_mode_by_default);
+        assert_eq!(
+            config
+                .target_client_config
+                .as_ref()
+                .unwrap()
+                .request_checksum_calculation,
+            RequestChecksumCalculation::WhenSupported
+        );
+    }
+
+    #[test]
+    fn default_checksum_local_to_s3() {
+        let config =
+            build_config_from_args(args_with("test_data/5byte.dat", "s3://dst/k")).unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert_eq!(config.additional_checksum_mode, None);
+        assert!(config.full_object_checksum);
+        assert!(config.enable_default_checksum);
+        assert!(!config.additional_checksum_mode_by_default);
+        assert_eq!(
+            config
+                .target_client_config
+                .as_ref()
+                .unwrap()
+                .request_checksum_calculation,
+            RequestChecksumCalculation::WhenSupported
+        );
+    }
+
+    #[test]
+    fn default_checksum_stdin_to_s3() {
+        let config = build_config_from_args(args_with("-", "s3://dst/k")).unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert!(config.full_object_checksum);
+        assert!(config.enable_default_checksum);
+        assert!(!config.additional_checksum_mode_by_default);
+    }
+
+    #[test]
+    fn default_checksum_s3_to_local() {
+        let (_tmp, dst) = local_target();
+        let config = build_config_from_args(args_with("s3://src/k", &dst)).unwrap();
+
         assert_eq!(config.additional_checksum_algorithm, None);
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
         assert!(!config.full_object_checksum);
+        assert!(!config.enable_default_checksum);
+        assert!(config.additional_checksum_mode_by_default);
+    }
+
+    #[test]
+    fn default_checksum_s3_to_stdout() {
+        let config = build_config_from_args(args_with("s3://src/k", "-")).unwrap();
+
+        assert_eq!(config.additional_checksum_algorithm, None);
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert!(!config.enable_default_checksum);
+        assert!(config.additional_checksum_mode_by_default);
+    }
+
+    #[test]
+    fn default_checksum_mv_resolves_like_cp() {
+        let mut args = args_with("s3://src/k", "s3://dst/k");
+        args[1] = "mv".to_string();
+        let config = build_config_from_args(args).unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert!(config.full_object_checksum);
+        assert!(config.enable_default_checksum);
+        assert!(config.additional_checksum_mode_by_default);
+    }
+
+    #[test]
+    fn disable_default_checksum_turns_the_default_off() {
+        let (_tmp, dst) = local_target();
+        for (source, target) in [
+            ("s3://src/k", "s3://dst/k"),
+            ("test_data/5byte.dat", "s3://dst/k"),
+            ("-", "s3://dst/k"),
+            ("s3://src/k", dst.as_str()),
+            ("s3://src/k", "-"),
+        ] {
+            let config = build_config_from_args(args_with_extra(
+                source,
+                target,
+                &["--disable-default-checksum"],
+            ))
+            .unwrap();
+            assert_default_checksum_off(&config);
+        }
+    }
+
+    #[test]
+    fn endpoint_url_options_turn_the_default_off() {
+        for extra in [
+            ["--source-endpoint-url", "https://my.endpoint.local"],
+            ["--target-endpoint-url", "https://my.endpoint.local"],
+        ] {
+            let config =
+                build_config_from_args(args_with_extra("s3://src/k", "s3://dst/k", &extra))
+                    .unwrap();
+            assert_default_checksum_off(&config);
+        }
+
+        let config = build_config_from_args(args_with_extra(
+            "test_data/5byte.dat",
+            "s3://dst/k",
+            &["--target-endpoint-url", "https://my.endpoint.local"],
+        ))
+        .unwrap();
+        assert_default_checksum_off(&config);
+
+        let (_tmp, dst) = local_target();
+        let config = build_config_from_args(args_with_extra(
+            "s3://src/k",
+            &dst,
+            &["--source-endpoint-url", "https://my.endpoint.local"],
+        ))
+        .unwrap();
+        assert_default_checksum_off(&config);
+    }
+
+    #[test]
+    fn explicit_algorithm_is_not_the_default_checksum() {
+        let config = build_config_from_args(args_with_extra(
+            "s3://src/k",
+            "s3://dst/k",
+            &["--additional-checksum-algorithm", "SHA256"],
+        ))
+        .unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Sha256)
+        );
+        assert!(!config.full_object_checksum);
+        assert!(!config.enable_default_checksum);
+        // The checksum mode of the source is still only enabled by default.
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert!(config.additional_checksum_mode_by_default);
+        assert_eq!(
+            config
+                .target_client_config
+                .as_ref()
+                .unwrap()
+                .request_checksum_calculation,
+            RequestChecksumCalculation::WhenSupported
+        );
+    }
+
+    #[test]
+    fn explicit_checksum_mode_is_not_enabled_by_default() {
+        let (_tmp, dst) = local_target();
+        let config = build_config_from_args(args_with_extra(
+            "s3://src/k",
+            &dst,
+            &["--enable-additional-checksum"],
+        ))
+        .unwrap();
+
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert!(!config.additional_checksum_mode_by_default);
+    }
+
+    #[test]
+    fn express_onezone_target_keeps_its_own_default() {
+        let config = build_config_from_args(args_with(
+            "test_data/5byte.dat",
+            "s3://dst--usw2-az1--x-s3/k",
+        ))
+        .unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert!(config.full_object_checksum);
+        assert!(!config.enable_default_checksum);
+        assert!(!config.additional_checksum_mode_by_default);
+
+        // --disable-default-checksum does not touch the Express One Zone default.
+        let config = build_config_from_args(args_with_extra(
+            "test_data/5byte.dat",
+            "s3://dst--usw2-az1--x-s3/k",
+            &["--disable-default-checksum"],
+        ))
+        .unwrap();
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert!(!config.enable_default_checksum);
+
+        // And its own option still turns it off, without the default taking over.
+        let config = build_config_from_args(args_with_extra(
+            "test_data/5byte.dat",
+            "s3://dst--usw2-az1--x-s3/k",
+            &["--disable-express-one-zone-additional-checksum"],
+        ))
+        .unwrap();
+        assert_eq!(config.additional_checksum_algorithm, None);
+        assert!(!config.enable_default_checksum);
+    }
+
+    #[test]
+    fn express_onezone_source_keeps_its_own_default() {
+        let config =
+            build_config_from_args(args_with("s3://src--usw2-az1--x-s3/k", "s3://dst/k")).unwrap();
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert!(!config.enable_default_checksum);
+        assert!(!config.additional_checksum_mode_by_default);
+
+        let (_tmp, dst) = local_target();
+        let config = build_config_from_args(args_with_extra(
+            "s3://src--usw2-az1--x-s3/k",
+            &dst,
+            &["--disable-express-one-zone-additional-checksum"],
+        ))
+        .unwrap();
+        assert_default_checksum_off(&config);
+    }
+
+    #[test]
+    fn disable_additional_checksum_verify_does_not_require_an_algorithm() {
+        let config = build_config_from_args(args_with_extra(
+            "s3://src/k",
+            "s3://dst/k",
+            &["--disable-additional-checksum-verify"],
+        ))
+        .unwrap();
+
+        assert!(config.disable_additional_checksum_verify);
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
     }
 }

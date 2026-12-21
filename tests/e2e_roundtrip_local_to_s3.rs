@@ -26,6 +26,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 test_file.to_str().unwrap(),
@@ -64,6 +65,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--cache-control",
@@ -125,6 +127,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--storage-class",
@@ -167,6 +170,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--sse",
@@ -212,6 +216,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--sse",
@@ -256,6 +261,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 test_file.to_str().unwrap(),
@@ -299,6 +305,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--disable-content-md5-header",
@@ -337,6 +344,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--disable-payload-signing",
@@ -377,6 +385,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--disable-payload-signing",
@@ -419,6 +428,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--acl",
@@ -458,6 +468,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--acl",
@@ -501,6 +512,7 @@ mod tests {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--website-redirect",

@@ -779,6 +779,7 @@ impl TestHelper {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",
@@ -829,6 +830,7 @@ impl TestHelper {
             .cp_test_data(vec![
                 "s3util",
                 "cp",
+                "--disable-default-checksum",
                 "--target-profile",
                 "s3util-e2e-test",
                 "--additional-checksum-algorithm",

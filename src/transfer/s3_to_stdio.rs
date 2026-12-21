@@ -190,13 +190,9 @@ async fn transfer_serial(
     // Auto-detect checksum algorithm from source response when --enable-additional-checksum
     // is used. `additional_checksum_algorithm` is rejected at CLI validation when the target
     // isn't S3, so only the mode path applies here.
-    let (detected_algorithm, source_final_checksum) = if config.additional_checksum_mode.is_some() {
-        detect_additional_checksum(&get_object_output)
-            .map(|(a, c)| (Some(a), Some(c)))
-            .unwrap_or((None, None))
-    } else {
-        (None, None)
-    };
+    // With the checksum mode only enabled by default, a composite checksum is not verified.
+    let (detected_algorithm, source_final_checksum) =
+        first_chunk::checksum_to_verify(config, detect_additional_checksum(&get_object_output));
 
     let multipart_chunksize = config.transfer_config.multipart_chunksize as usize;
 
@@ -702,13 +698,9 @@ async fn transfer_parallel(
     let multipart_chunksize = config.transfer_config.multipart_chunksize;
 
     // Detect additional checksum from HEAD (mirrors serial's GET-based detection).
-    let (detected_algorithm, source_final_checksum) = if config.additional_checksum_mode.is_some() {
-        detect_additional_checksum_with_head_object(&head)
-            .map(|(a, c)| (Some(a), Some(c)))
-            .unwrap_or((None, None))
-    } else {
-        (None, None)
-    };
+    // With the checksum mode only enabled by default, a composite checksum is not verified.
+    let (detected_algorithm, source_final_checksum) =
+        first_chunk::checksum_to_verify(config, detect_additional_checksum_with_head_object(&head));
 
     let verify_additional_checksum = config.additional_checksum_mode.is_some()
         && !config.disable_additional_checksum_verify
@@ -2001,6 +1993,8 @@ mod tests {
             dry_run: false,
             enable_sync_object_annotations: false,
             disable_check_annotation_etag: false,
+            enable_default_checksum: false,
+            additional_checksum_mode_by_default: false,
         }
     }
 
@@ -3277,6 +3271,41 @@ mod tests {
     // tests above only exercise transfer_parallel; the serial loop has its
     // own inline multipart/full-object checksum handling (max_parallel=1).
     // ------------------------------------------------------------------
+
+    // With the checksum mode only enabled by default, a composite checksum is not verified:
+    // nothing was asked for, and its object parts would need s3:GetObjectAttributes.
+    #[tokio::test]
+    async fn composite_checksum_is_not_verified_with_mode_enabled_by_default() {
+        use aws_sdk_s3::types::ChecksumMode;
+        let chunksize = 8 * 1024 * 1024usize;
+        let body: Vec<u8> = (0..3 * chunksize).map(|i| (i % 191) as u8).collect();
+        // A wrong composite checksum: verifying it would report a mismatch.
+        let other: Vec<u8> = (0..3 * chunksize).map(|i| (i % 97) as u8).collect();
+        let other_parts: Vec<&[u8]> = other.chunks(chunksize).collect();
+        let wrong = compute_composite_sha256(&other_parts);
+
+        // Serial and parallel paths.
+        for max_parallel in [1, 4] {
+            let mock = MockSource::new(body.clone()).with_sha256(&wrong);
+            let mut config = test_config(max_parallel, 8 * 1024 * 1024, chunksize as u64);
+            config.additional_checksum_mode = Some(ChecksumMode::Enabled);
+            config.additional_checksum_mode_by_default = true;
+
+            let (result, captured, events) = run_transfer(config, mock).await;
+
+            assert!(result.is_ok(), "transfer failed: {result:?}");
+            assert_eq!(captured, body);
+            assert!(
+                !events.iter().any(|e| matches!(
+                    e,
+                    SyncStatistics::ChecksumVerified { .. }
+                        | SyncStatistics::ChecksumMismatch { .. }
+                        | SyncStatistics::SyncWarning { .. }
+                )),
+                "unexpected checksum event; got: {events:?}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn serial_emits_checksum_verified_for_multipart_composite() {

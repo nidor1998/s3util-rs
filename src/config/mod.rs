@@ -74,6 +74,58 @@ pub struct Config {
     pub dry_run: bool,
     pub enable_sync_object_annotations: bool,
     pub disable_check_annotation_etag: bool,
+    pub enable_default_checksum: bool,
+    pub additional_checksum_mode_by_default: bool,
+}
+
+impl Config {
+    /// Turns the default CRC64NVME checksum off if the source or the target uses a custom
+    /// endpoint URL that is not visible in the arguments (`AWS_ENDPOINT_URL`,
+    /// `AWS_ENDPOINT_URL_S3` or `endpoint_url` in the profile), as S3-compatible storage may
+    /// not support it. Checksum options given explicitly are kept.
+    pub async fn disable_default_checksum_if_custom_endpoint(&mut self) {
+        if !self.enable_default_checksum && !self.additional_checksum_mode_by_default {
+            return;
+        }
+
+        let mut has_custom_endpoint_url = false;
+        for client_config in [&self.source_client_config, &self.target_client_config]
+            .into_iter()
+            .flatten()
+        {
+            if client_config.has_custom_endpoint_url().await {
+                has_custom_endpoint_url = true;
+                break;
+            }
+        }
+        if !has_custom_endpoint_url {
+            return;
+        }
+
+        tracing::debug!("custom endpoint url detected. default checksum is disabled.");
+
+        if self.additional_checksum_mode_by_default {
+            self.additional_checksum_mode = None;
+            self.additional_checksum_mode_by_default = false;
+        }
+
+        if self.enable_default_checksum {
+            // With the default checksum enabled, the algorithm of the S3 target is the default.
+            self.additional_checksum_algorithm = None;
+            self.full_object_checksum = false;
+            for client_config in [
+                &mut self.source_client_config,
+                &mut self.target_client_config,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                client_config.request_checksum_calculation =
+                    RequestChecksumCalculation::WhenRequired;
+            }
+            self.enable_default_checksum = false;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -143,5 +195,105 @@ mod tests {
         assert!(transfer_config.is_multipart_upload_required(8 * 1024 * 1024));
         assert!(transfer_config.is_multipart_upload_required((8 * 1024 * 1024) + 1));
         assert!(!transfer_config.is_multipart_upload_required((8 * 1024 * 1024) - 1));
+    }
+
+    fn build_config(args: &[&str]) -> Config {
+        let mut all = vec!["s3util", "cp"];
+        all.extend_from_slice(args);
+        // A region and credentials keep the SDK from looking for them elsewhere.
+        all.extend_from_slice(&[
+            "--source-region",
+            "us-east-1",
+            "--target-region",
+            "us-east-1",
+        ]);
+        crate::config::args::build_config_from_args(all).unwrap()
+    }
+
+    #[tokio::test]
+    async fn default_checksum_is_kept_without_custom_endpoint() {
+        let mut config = build_config(&["s3://src/k", "s3://dst/k"]);
+        if config
+            .target_client_config
+            .as_ref()
+            .unwrap()
+            .has_custom_endpoint_url()
+            .await
+        {
+            // AWS_ENDPOINT_URL or a profile endpoint is set in this environment.
+            return;
+        }
+
+        config.disable_default_checksum_if_custom_endpoint().await;
+
+        assert!(config.enable_default_checksum);
+        assert!(config.additional_checksum_mode_by_default);
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Crc64Nvme)
+        );
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert!(config.full_object_checksum);
+    }
+
+    #[tokio::test]
+    async fn default_checksum_is_disabled_with_custom_endpoint() {
+        for custom_source in [true, false] {
+            let mut config = build_config(&["s3://src/k", "s3://dst/k"]);
+            assert!(config.enable_default_checksum);
+            // The endpoint is set behind the arguments, like AWS_ENDPOINT_URL or a profile does.
+            let client_config = if custom_source {
+                config.source_client_config.as_mut().unwrap()
+            } else {
+                config.target_client_config.as_mut().unwrap()
+            };
+            client_config.endpoint_url = Some("https://my.endpoint.local".to_string());
+
+            config.disable_default_checksum_if_custom_endpoint().await;
+
+            assert!(!config.enable_default_checksum);
+            assert!(!config.additional_checksum_mode_by_default);
+            assert_eq!(config.additional_checksum_algorithm, None);
+            assert_eq!(config.additional_checksum_mode, None);
+            assert!(!config.full_object_checksum);
+            for client_config in [&config.source_client_config, &config.target_client_config]
+                .into_iter()
+                .flatten()
+            {
+                assert_eq!(
+                    client_config.request_checksum_calculation,
+                    RequestChecksumCalculation::WhenRequired
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_checksum_options_are_kept_with_custom_endpoint() {
+        let mut config = build_config(&[
+            "--enable-additional-checksum",
+            "--additional-checksum-algorithm",
+            "SHA256",
+            "s3://src/k",
+            "s3://dst/k",
+        ]);
+        config.target_client_config.as_mut().unwrap().endpoint_url =
+            Some("https://my.endpoint.local".to_string());
+
+        config.disable_default_checksum_if_custom_endpoint().await;
+
+        assert_eq!(
+            config.additional_checksum_algorithm,
+            Some(ChecksumAlgorithm::Sha256)
+        );
+        assert_eq!(config.additional_checksum_mode, Some(ChecksumMode::Enabled));
+        assert_eq!(
+            config
+                .target_client_config
+                .as_ref()
+                .unwrap()
+                .request_checksum_calculation,
+            RequestChecksumCalculation::WhenSupported
+        );
     }
 }

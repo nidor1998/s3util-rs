@@ -1076,6 +1076,8 @@ mod tests {
             dry_run: false,
             enable_sync_object_annotations: false,
             disable_check_annotation_etag: false,
+            enable_default_checksum: false,
+            additional_checksum_mode_by_default: false,
         }
     }
 

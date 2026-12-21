@@ -26,6 +26,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--content-type",
@@ -97,6 +98,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -178,6 +180,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -234,6 +237,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--if-none-match",
@@ -278,6 +282,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--multipart-threshold",
@@ -325,6 +330,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--content-type",
@@ -368,6 +374,7 @@ mod tests {
                 vec![
                     "s3util",
                     "cp",
+                    "--disable-default-checksum",
                     "--target-profile",
                     "s3util-e2e-test",
                     "--disable-tagging",

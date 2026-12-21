@@ -5033,4 +5033,273 @@ mod tests {
         );
         assert!(arr[1]["ReplicationStatus"].is_null());
     }
+
+    // ----- Optional members absent from the SDK output -----
+
+    fn lifecycle_json_of(rule: aws_sdk_s3::types::LifecycleRule) -> Value {
+        let out = aws_sdk_s3::operation::get_bucket_lifecycle_configuration::GetBucketLifecycleConfigurationOutput::builder()
+            .rules(rule)
+            .build();
+        get_bucket_lifecycle_configuration_to_json(&out)
+    }
+
+    fn replication_json_of(rule: aws_sdk_s3::types::ReplicationRule) -> Value {
+        let cfg = aws_sdk_s3::types::ReplicationConfiguration::builder()
+            .role("arn:aws:iam::111111111111:role/r")
+            .rules(rule)
+            .build()
+            .unwrap();
+        let out = GetBucketReplicationOutput::builder()
+            .replication_configuration(cfg)
+            .build();
+        get_bucket_replication_to_json(&out)
+    }
+
+    fn replication_destination() -> aws_sdk_s3::types::Destination {
+        aws_sdk_s3::types::Destination::builder()
+            .bucket("arn:aws:s3:::d")
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn get_bucket_lifecycle_noncurrent_version_expiration_omits_noncurrent_days_when_absent() {
+        use aws_sdk_s3::types::{ExpirationStatus, LifecycleRule, NoncurrentVersionExpiration};
+        let nve = NoncurrentVersionExpiration::builder()
+            .newer_noncurrent_versions(3)
+            .build();
+        let rule = LifecycleRule::builder()
+            .status(ExpirationStatus::Enabled)
+            .noncurrent_version_expiration(nve)
+            .build()
+            .unwrap();
+        let json = lifecycle_json_of(rule);
+        let nve_json = &json["Rules"][0]["NoncurrentVersionExpiration"];
+        assert!(nve_json.get("NoncurrentDays").is_none());
+        assert_eq!(
+            nve_json["NewerNoncurrentVersions"],
+            Value::Number(3i32.into())
+        );
+    }
+
+    #[test]
+    fn get_bucket_lifecycle_noncurrent_version_transition_omits_absent_members() {
+        use aws_sdk_s3::types::{ExpirationStatus, LifecycleRule, NoncurrentVersionTransition};
+        let nvt = NoncurrentVersionTransition::builder()
+            .newer_noncurrent_versions(2)
+            .build();
+        let rule = LifecycleRule::builder()
+            .status(ExpirationStatus::Enabled)
+            .noncurrent_version_transitions(nvt)
+            .build()
+            .unwrap();
+        let json = lifecycle_json_of(rule);
+        let nvt_json = &json["Rules"][0]["NoncurrentVersionTransitions"][0];
+        assert!(nvt_json.get("NoncurrentDays").is_none());
+        assert!(nvt_json.get("StorageClass").is_none());
+        assert_eq!(
+            nvt_json["NewerNoncurrentVersions"],
+            Value::Number(2i32.into())
+        );
+    }
+
+    #[test]
+    fn get_bucket_lifecycle_abort_incomplete_multipart_upload_omits_days_when_absent() {
+        use aws_sdk_s3::types::{AbortIncompleteMultipartUpload, ExpirationStatus, LifecycleRule};
+        let rule = LifecycleRule::builder()
+            .status(ExpirationStatus::Enabled)
+            .abort_incomplete_multipart_upload(AbortIncompleteMultipartUpload::builder().build())
+            .build()
+            .unwrap();
+        let json = lifecycle_json_of(rule);
+        assert_eq!(
+            json["Rules"][0]["AbortIncompleteMultipartUpload"],
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn get_bucket_lifecycle_filter_and_omits_prefix_when_absent() {
+        use aws_sdk_s3::types::{
+            ExpirationStatus, LifecycleRule, LifecycleRuleAndOperator, LifecycleRuleFilter, Tag,
+        };
+        let and = LifecycleRuleAndOperator::builder()
+            .tags(Tag::builder().key("a").value("1").build().unwrap())
+            .build();
+        let rule = LifecycleRule::builder()
+            .status(ExpirationStatus::Enabled)
+            .filter(LifecycleRuleFilter::builder().and(and).build())
+            .build()
+            .unwrap();
+        let json = lifecycle_json_of(rule);
+        let and_json = &json["Rules"][0]["Filter"]["And"];
+        assert!(and_json.get("Prefix").is_none());
+        assert_eq!(and_json["Tags"][0]["Key"], Value::String("a".into()));
+    }
+
+    #[test]
+    fn get_bucket_lifecycle_transition_omits_storage_class_when_absent() {
+        use aws_sdk_s3::types::{ExpirationStatus, LifecycleRule, Transition};
+        let rule = LifecycleRule::builder()
+            .status(ExpirationStatus::Enabled)
+            .transitions(Transition::builder().days(30).build())
+            .build()
+            .unwrap();
+        let json = lifecycle_json_of(rule);
+        let t = &json["Rules"][0]["Transitions"][0];
+        assert_eq!(t["Days"], Value::Number(30i32.into()));
+        assert!(t.get("StorageClass").is_none());
+    }
+
+    #[test]
+    fn get_bucket_website_routing_rule_condition_omits_key_prefix_equals_when_absent() {
+        use aws_sdk_s3::types::{Condition, Redirect, RoutingRule};
+        let cond = Condition::builder()
+            .http_error_code_returned_equals("404")
+            .build();
+        let red = Redirect::builder().host_name("new.example.com").build();
+        let rule = RoutingRule::builder().condition(cond).redirect(red).build();
+        let out = GetBucketWebsiteOutput::builder()
+            .routing_rules(rule)
+            .build();
+        let json = get_bucket_website_to_json(&out);
+        assert_eq!(
+            json["RoutingRules"][0]["Condition"],
+            serde_json::json!({"HttpErrorCodeReturnedEquals": "404"})
+        );
+    }
+
+    #[test]
+    fn get_bucket_logging_target_grant_omits_permission_when_absent() {
+        use aws_sdk_s3::types::{LoggingEnabled, TargetGrant};
+        let le = LoggingEnabled::builder()
+            .target_bucket("b")
+            .target_prefix("p/")
+            .target_grants(TargetGrant::builder().build())
+            .build()
+            .unwrap();
+        let out = GetBucketLoggingOutput::builder()
+            .logging_enabled(le)
+            .build();
+        let json = get_bucket_logging_to_json(&out);
+        assert_eq!(
+            json["LoggingEnabled"]["TargetGrants"][0],
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn get_bucket_notification_filter_rule_omits_absent_name_and_value() {
+        use aws_sdk_s3::types::{
+            Event, FilterRule, FilterRuleName, NotificationConfigurationFilter, QueueConfiguration,
+            S3KeyFilter,
+        };
+        let key = S3KeyFilter::builder()
+            .filter_rules(FilterRule::builder().name(FilterRuleName::Prefix).build())
+            .filter_rules(FilterRule::builder().value("a/").build())
+            .build();
+        let queue = QueueConfiguration::builder()
+            .queue_arn("arn:aws:sqs:us-east-1:1:q")
+            .events(Event::from("s3:ObjectCreated:*"))
+            .filter(NotificationConfigurationFilter::builder().key(key).build())
+            .build()
+            .unwrap();
+        let out = GetBucketNotificationConfigurationOutput::builder()
+            .queue_configurations(queue)
+            .build();
+        let json = get_bucket_notification_configuration_to_json(&out);
+        assert_eq!(
+            json["QueueConfigurations"][0]["Filter"]["Key"]["FilterRules"],
+            serde_json::json!([{"Name": "prefix"}, {"Value": "a/"}])
+        );
+    }
+
+    #[test]
+    fn get_public_access_block_omits_absent_members() {
+        use aws_sdk_s3::types::PublicAccessBlockConfiguration;
+        let cfg = PublicAccessBlockConfiguration::builder()
+            .restrict_public_buckets(true)
+            .build();
+        let out = GetPublicAccessBlockOutput::builder()
+            .public_access_block_configuration(cfg)
+            .build();
+        let json = get_public_access_block_to_json(&out);
+        assert_eq!(
+            json["PublicAccessBlockConfiguration"],
+            serde_json::json!({"RestrictPublicBuckets": true})
+        );
+    }
+
+    #[test]
+    fn get_bucket_replication_rule_omits_destination_when_absent() {
+        use aws_sdk_s3::types::{ReplicationRule, ReplicationRuleStatus};
+        let rule = ReplicationRule::builder()
+            .status(ReplicationRuleStatus::Enabled)
+            .build()
+            .unwrap();
+        let json = replication_json_of(rule);
+        assert_eq!(
+            json["ReplicationConfiguration"]["Rules"][0],
+            serde_json::json!({"Status": "Enabled"})
+        );
+    }
+
+    #[test]
+    fn get_bucket_replication_filter_and_omits_prefix_when_absent() {
+        use aws_sdk_s3::types::{
+            ReplicationRule, ReplicationRuleAndOperator, ReplicationRuleFilter,
+            ReplicationRuleStatus, Tag,
+        };
+        let and = ReplicationRuleAndOperator::builder()
+            .tags(Tag::builder().key("a").value("1").build().unwrap())
+            .build();
+        let rule = ReplicationRule::builder()
+            .filter(ReplicationRuleFilter::builder().and(and).build())
+            .status(ReplicationRuleStatus::Enabled)
+            .destination(replication_destination())
+            .build()
+            .unwrap();
+        let json = replication_json_of(rule);
+        let and_json = &json["ReplicationConfiguration"]["Rules"][0]["Filter"]["And"];
+        assert!(and_json.get("Prefix").is_none());
+        assert_eq!(and_json["Tags"][0]["Key"], Value::String("a".into()));
+    }
+
+    #[test]
+    fn get_bucket_replication_not_or_omits_empty_prefixes_and_tags() {
+        use aws_sdk_s3::types::{
+            ReplicationRule, ReplicationRuleFilter, ReplicationRuleNotOperator,
+            ReplicationRuleOrOperator, ReplicationRuleStatus,
+        };
+        let not = ReplicationRuleNotOperator::builder()
+            .or(ReplicationRuleOrOperator::builder().build())
+            .build();
+        let rule = ReplicationRule::builder()
+            .filter(ReplicationRuleFilter::builder().not(not).build())
+            .status(ReplicationRuleStatus::Enabled)
+            .destination(replication_destination())
+            .build()
+            .unwrap();
+        let json = replication_json_of(rule);
+        assert_eq!(
+            json["ReplicationConfiguration"]["Rules"][0]["Filter"]["Not"],
+            serde_json::json!({"Or": {}})
+        );
+    }
+
+    #[test]
+    fn get_bucket_replication_source_selection_criteria_omits_absent_members() {
+        use aws_sdk_s3::types::{ReplicationRule, ReplicationRuleStatus, SourceSelectionCriteria};
+        let rule = ReplicationRule::builder()
+            .source_selection_criteria(SourceSelectionCriteria::builder().build())
+            .status(ReplicationRuleStatus::Enabled)
+            .destination(replication_destination())
+            .build()
+            .unwrap();
+        let json = replication_json_of(rule);
+        assert_eq!(
+            json["ReplicationConfiguration"]["Rules"][0]["SourceSelectionCriteria"],
+            serde_json::json!({})
+        );
+    }
 }

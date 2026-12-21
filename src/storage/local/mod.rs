@@ -967,6 +967,10 @@ impl StorageTrait for LocalStorage {
             need_checksum = false;
         }
 
+        // The last modified time is read before the checksum is calculated, so that a file
+        // modified while or after it is calculated has another last modified time afterwards.
+        let last_modified = fs_util::get_last_modified(&path).await?;
+
         let checksum = if self.config.additional_checksum_algorithm.is_some() && need_checksum {
             Some(
                 generate_checksum_from_path_with_chunksize(
@@ -1001,7 +1005,7 @@ impl StorageTrait for LocalStorage {
             .set_content_length(Some(content_length))
             .set_content_type(content_type)
             .set_content_range(content_range)
-            .last_modified(fs_util::get_last_modified(&path).await?)
+            .last_modified(last_modified)
             .set_body(body)
             .set_checksum_sha256(checksum_of(ChecksumAlgorithm::Sha256))
             .set_checksum_sha1(checksum_of(ChecksumAlgorithm::Sha1))
@@ -1419,6 +1423,8 @@ mod tests {
             dry_run: false,
             enable_sync_object_annotations: false,
             disable_check_annotation_etag: false,
+            enable_default_checksum: false,
+            additional_checksum_mode_by_default: false,
         };
         let (sender, _receiver) = async_channel::unbounded();
         LocalStorage {

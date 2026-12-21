@@ -4373,4 +4373,170 @@ mod tests {
             Some(5_497_558_138_880)
         );
     }
+
+    // ----- Optional members left out of the input JSON -----
+
+    #[test]
+    fn lifecycle_into_sdk_filter_and_without_prefix() {
+        let json = r#"{"Rules":[{"Status":"Enabled","Filter":{"And":{"Tags":[{"Key":"a","Value":"1"}]}}}]}"#;
+        let parsed: LifecycleConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let and = cfg.rules()[0].filter().unwrap().and().expect("and");
+        assert!(and.prefix().is_none());
+        assert_eq!(and.tags().len(), 1);
+    }
+
+    #[test]
+    fn lifecycle_into_sdk_noncurrent_version_expiration_without_noncurrent_days() {
+        let json = r#"{"Rules":[{"Status":"Enabled","NoncurrentVersionExpiration":{"NewerNoncurrentVersions":3}}]}"#;
+        let parsed: LifecycleConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let n = cfg.rules()[0]
+            .noncurrent_version_expiration()
+            .expect("noncurrent version expiration");
+        assert!(n.noncurrent_days().is_none());
+        assert_eq!(n.newer_noncurrent_versions(), Some(3));
+    }
+
+    #[test]
+    fn lifecycle_into_sdk_transition_without_storage_class() {
+        let json = r#"{"Rules":[{"Status":"Enabled","Transitions":[{"Days":30}]}]}"#;
+        let parsed: LifecycleConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let t = &cfg.rules()[0].transitions()[0];
+        assert_eq!(t.days(), Some(30));
+        assert!(t.storage_class().is_none());
+    }
+
+    #[test]
+    fn lifecycle_into_sdk_abort_incomplete_multipart_upload_without_days() {
+        let json = r#"{"Rules":[{"Status":"Enabled","AbortIncompleteMultipartUpload":{}}]}"#;
+        let parsed: LifecycleConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let a = cfg.rules()[0]
+            .abort_incomplete_multipart_upload()
+            .expect("abort");
+        assert!(a.days_after_initiation().is_none());
+    }
+
+    #[test]
+    fn website_into_sdk_routing_rule_condition_with_a_single_member() {
+        let json = r#"{
+          "RoutingRules": [
+            {"Condition": {"KeyPrefixEquals": "docs/"}, "Redirect": {"HostName": "a.example.com"}},
+            {"Condition": {"HttpErrorCodeReturnedEquals": "404"}, "Redirect": {"HostName": "b.example.com"}}
+          ]
+        }"#;
+        let parsed: WebsiteConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let rules = cfg.routing_rules();
+        let prefix_only = rules[0].condition().expect("condition");
+        assert!(prefix_only.http_error_code_returned_equals().is_none());
+        assert_eq!(prefix_only.key_prefix_equals(), Some("docs/"));
+        let code_only = rules[1].condition().expect("condition");
+        assert_eq!(code_only.http_error_code_returned_equals(), Some("404"));
+        assert!(code_only.key_prefix_equals().is_none());
+    }
+
+    #[test]
+    fn logging_into_sdk_target_grant_without_permission() {
+        let json = r#"{"LoggingEnabled":{"TargetBucket":"b","TargetPrefix":"p/","TargetGrants":[{"Grantee":{"Type":"CanonicalUser","ID":"abcd"}}]}}"#;
+        let parsed: BucketLoggingStatusJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let grant = &cfg.logging_enabled().unwrap().target_grants()[0];
+        assert_eq!(grant.grantee().unwrap().id(), Some("abcd"));
+        assert!(grant.permission().is_none());
+    }
+
+    #[test]
+    fn notification_into_sdk_filter_without_key() {
+        let json = r#"{
+          "QueueConfigurations":[
+            {
+              "QueueArn":"arn:aws:sqs:us-east-1:111111111111:queue-x",
+              "Events":["s3:ObjectCreated:*"],
+              "Filter":{}
+            }
+          ]
+        }"#;
+        let parsed: NotificationConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let q = &cfg.queue_configurations.as_ref().unwrap()[0];
+        assert!(q.filter().expect("filter").key().is_none());
+    }
+
+    #[test]
+    fn replication_into_sdk_filter_and_without_prefix() {
+        let json = r#"{
+          "Role": "arn:aws:iam::111111111111:role/r",
+          "Rules":[{
+            "Filter": { "And": { "Tags": [{"Key":"a","Value":"1"}, {"Key":"b","Value":"2"}] } },
+            "Status": "Enabled",
+            "Destination": { "Bucket": "arn:aws:s3:::d" }
+          }]
+        }"#;
+        let parsed: ReplicationConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let and = cfg.rules()[0].filter().unwrap().and().unwrap();
+        assert!(and.prefix().is_none());
+        assert_eq!(and.tags().len(), 2);
+    }
+
+    #[test]
+    fn replication_into_sdk_not_or_with_a_single_member() {
+        let json = r#"{
+          "Role": "arn:aws:iam::111111111111:role/r",
+          "Rules":[
+            {
+              "Filter": { "Not": { "Or": { "Tags": [{"Key":"x","Value":"1"}] } } },
+              "Status": "Enabled",
+              "Destination": { "Bucket": "arn:aws:s3:::d" }
+            },
+            {
+              "Filter": { "Not": { "Or": { "Prefixes": ["a/", "b/"] } } },
+              "Status": "Enabled",
+              "Destination": { "Bucket": "arn:aws:s3:::d" }
+            }
+          ]
+        }"#;
+        let parsed: ReplicationConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let tags_only = cfg.rules()[0]
+            .filter()
+            .unwrap()
+            .not()
+            .unwrap()
+            .or()
+            .unwrap();
+        assert!(tags_only.prefixes().is_empty());
+        assert_eq!(tags_only.tags()[0].key(), "x");
+        let prefixes_only = cfg.rules()[1]
+            .filter()
+            .unwrap()
+            .not()
+            .unwrap()
+            .or()
+            .unwrap();
+        assert_eq!(
+            prefixes_only.prefixes(),
+            &["a/".to_string(), "b/".to_string()]
+        );
+        assert!(prefixes_only.tags().is_empty());
+    }
+
+    #[test]
+    fn replication_into_sdk_metrics_without_event_threshold() {
+        let json = r#"{
+          "Role": "arn:aws:iam::111111111111:role/r",
+          "Rules":[{
+            "Status": "Enabled",
+            "Destination": { "Bucket": "arn:aws:s3:::d", "Metrics": { "Status": "Enabled" } }
+          }]
+        }"#;
+        let parsed: ReplicationConfigurationJson = serde_json::from_str(json).unwrap();
+        let cfg = parsed.into_sdk().unwrap();
+        let metrics = cfg.rules()[0].destination().unwrap().metrics().unwrap();
+        assert_eq!(metrics.status().as_str(), "Enabled");
+        assert!(metrics.event_threshold().is_none());
+    }
 }
