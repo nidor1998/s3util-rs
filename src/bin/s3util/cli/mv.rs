@@ -114,18 +114,20 @@ async fn resolve_endpoint(client_config: Option<&ClientConfig>) -> ServiceEndpoi
         None => (None, None),
     };
 
+    service_endpoint(endpoint_url.as_deref(), region.as_deref())
+}
+
+/// Returns the service at a resolved custom endpoint URL, or at the default
+/// endpoint of the region if there is none.
+fn service_endpoint(endpoint_url: Option<&str>, region: Option<&str>) -> ServiceEndpoint {
     let Some(endpoint_url) = endpoint_url else {
-        return ServiceEndpoint::Aws(
-            region
-                .as_deref()
-                .map_or(DEFAULT_PARTITION, partition_of_region),
-        );
+        return ServiceEndpoint::Aws(region.map_or(DEFAULT_PARTITION, partition_of_region));
     };
 
     // Parsing normalizes the case of the scheme and the host, the default port
     // and an empty path. The SDK reports an invalid URL when it is used.
-    let Ok(url) = Url::parse(&endpoint_url) else {
-        return ServiceEndpoint::Custom(endpoint_url);
+    let Ok(url) = Url::parse(endpoint_url) else {
+        return ServiceEndpoint::Custom(endpoint_url.to_string());
     };
 
     match url.host_str().and_then(partition_of_aws_host) {
@@ -156,9 +158,9 @@ fn partition_of_region(region: &str) -> &'static str {
 }
 
 /// Returns the partition of an AWS endpoint host, or `None` if the host is not
-/// in an AWS domain.
+/// in an AWS domain or names a customer's own server.
 fn partition_of_aws_host(host: &str) -> Option<&'static str> {
-    let (_, partition) = [
+    let (suffix, partition) = [
         (".amazonaws.com", DEFAULT_PARTITION),
         (".api.aws", DEFAULT_PARTITION),
         (".amazonaws.com.cn", "aws-cn"),
@@ -177,6 +179,10 @@ fn partition_of_aws_host(host: &str) -> Option<&'static str> {
     .into_iter()
     .find(|(suffix, _)| host.ends_with(suffix))?;
 
+    if is_customer_host(host.strip_suffix(suffix)?) {
+        return None;
+    }
+
     // GovCloud shares its domains with the default partition, so only the region
     // in the host tells them apart. Legacy hosts join it to the service name
     // (e.g. `s3-us-gov-west-1.amazonaws.com`).
@@ -194,6 +200,26 @@ fn partition_of_aws_host(host: &str) -> Option<&'static str> {
     } else {
         partition
     })
+}
+
+/// Returns true if a host in an AWS domain, given without the domain, is the
+/// public DNS name of an EC2 instance or a load balancer, which can serve any
+/// S3-compatible storage.
+///
+/// Only these names are excluded, rather than accepting only known S3 names: an
+/// S3 endpoint missing from such a list could let a self-move through.
+fn is_customer_host(host: &str) -> bool {
+    let mut labels = host.rsplit('.');
+    match (labels.next(), labels.next()) {
+        // `ec2-*.compute-1` (us-east-1) and `ec2-*.<region>.compute`
+        (Some("compute-1" | "compute"), Some(_)) => true,
+        // `<name>.<region>.elb` (Application and Classic Load Balancer)
+        (Some("elb"), Some(_)) => true,
+        // `<name>.elb.<region>` (Network Load Balancer), but not a bucket named
+        // `elb` at a legacy endpoint (`elb.s3`, `elb.s3-<region>`)
+        (Some(region), Some("elb")) => !region.starts_with("s3") && labels.next().is_some(),
+        _ => false,
+    }
 }
 
 async fn apply_mv_decision_tree(config: Config, phase: CopyPhase) -> Result<ExitStatus> {
@@ -743,13 +769,12 @@ mod tests {
 
     /// One side on AWS (no endpoint override), the other on a custom endpoint:
     /// different services as well.
-    #[tokio::test]
-    async fn same_names_with_one_custom_endpoint_are_not_a_self_move() {
-        let mut config = self_move_shaped_config();
-        config.source_client_config = Some(client_config_with_endpoint(None));
-        config.target_client_config = Some(client_config_with_endpoint(Some("http://minio:9000")));
-
-        assert!(check_not_self_move(&config).await.is_ok());
+    #[test]
+    fn default_and_custom_endpoints_are_different_services() {
+        assert_ne!(
+            service_endpoint(None, Some("us-east-1")),
+            service_endpoint(Some("http://minio:9000"), Some("us-east-1"))
+        );
     }
 
     /// Equal explicit endpoints are the same service, so the guard must still
@@ -786,28 +811,81 @@ mod tests {
 
     /// An AWS endpoint given explicitly is the same service as the default
     /// one, where a bucket name identifies one bucket.
-    #[tokio::test]
-    async fn self_move_on_default_and_explicit_aws_endpoint_is_rejected() {
-        let mut config = self_move_shaped_config();
-        config.source_client_config = Some(client_config_with_endpoint(None));
-        config.target_client_config = Some(client_config_with_endpoint(Some(
-            "https://s3.us-east-1.amazonaws.com",
-        )));
-
-        assert!(check_not_self_move(&config).await.is_err());
+    #[test]
+    fn default_and_explicit_aws_endpoints_are_the_same_service() {
+        assert_eq!(
+            service_endpoint(None, Some("us-east-1")),
+            service_endpoint(
+                Some("https://s3.us-east-1.amazonaws.com"),
+                Some("us-east-1")
+            )
+        );
     }
 
-    fn client_config_in_region(region: &str, endpoint_url: Option<&str>) -> ClientConfig {
-        ClientConfig {
-            region: Some(region.to_string()),
-            ..client_config_with_endpoint(endpoint_url)
+    /// EC2 instances and load balancers have names in the AWS domains, but each
+    /// can serve its own S3-compatible storage.
+    #[test]
+    fn customer_hosts_in_aws_domains_are_custom_services() {
+        for (source, target) in [
+            (
+                "http://ec2-203-0-113-25.compute-1.amazonaws.com:9000",
+                "http://ec2-203-0-113-26.compute-1.amazonaws.com:9000",
+            ),
+            (
+                "http://ec2-203-0-113-25.us-west-2.compute.amazonaws.com:9000",
+                "http://ec2-203-0-113-26.us-west-2.compute.amazonaws.com:9000",
+            ),
+            (
+                "http://ec2-203-0-113-25.cn-north-1.compute.amazonaws.com.cn:9000",
+                "http://ec2-203-0-113-26.cn-north-1.compute.amazonaws.com.cn:9000",
+            ),
+            (
+                "http://minio-a-1234567890.us-east-1.elb.amazonaws.com",
+                "http://minio-b-1234567890.us-east-1.elb.amazonaws.com",
+            ),
+            (
+                "http://minio-a-0123456789abcdef.elb.us-east-1.amazonaws.com",
+                "http://minio-b-0123456789abcdef.elb.us-east-1.amazonaws.com",
+            ),
+        ] {
+            let source = service_endpoint(Some(source), Some("us-east-1"));
+            let target = service_endpoint(Some(target), Some("us-east-1"));
+
+            assert!(matches!(source, ServiceEndpoint::Custom(_)), "{source:?}");
+            assert_ne!(source, target);
+        }
+    }
+
+    /// Every form of S3 endpoint must stay AWS: one taken for a custom service
+    /// would let a self-move through.
+    #[test]
+    fn s3_endpoint_forms_are_aws() {
+        for endpoint in [
+            "https://s3-us-west-2.amazonaws.com",
+            "https://s3-fips.us-east-1.amazonaws.com",
+            "https://s3-accelerate.amazonaws.com",
+            "https://s3-accelerate.dualstack.amazonaws.com",
+            "https://bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+            "https://ap-123456789012.s3-accesspoint.us-east-1.amazonaws.com",
+            "https://s3express-use1-az4.us-east-1.amazonaws.com",
+            // Buckets named like the customer hosts.
+            "https://compute.s3.us-east-1.amazonaws.com",
+            "https://elb.s3.amazonaws.com",
+            "https://my.elb.s3.amazonaws.com",
+            "https://my.elb.s3-us-west-2.amazonaws.com",
+        ] {
+            assert_eq!(
+                service_endpoint(Some(endpoint), Some("us-east-1")),
+                ServiceEndpoint::Aws("aws"),
+                "{endpoint}"
+            );
         }
     }
 
     /// Bucket names are unique only within an AWS partition, so equal names in
     /// two partitions are two distinct objects.
-    #[tokio::test]
-    async fn same_names_in_different_aws_partitions_are_not_a_self_move() {
+    #[test]
+    fn aws_partitions_are_different_services() {
         for (region, endpoint) in [
             ("cn-north-1", None),
             ("cn-north-1", Some("https://s3.cn-north-1.amazonaws.com.cn")),
@@ -838,12 +916,9 @@ mod tests {
             ("eu-isoe-west-1", None),
             ("us-isof-south-1", None),
         ] {
-            let mut config = self_move_shaped_config();
-            config.source_client_config = Some(client_config_in_region("us-east-1", None));
-            config.target_client_config = Some(client_config_in_region(region, endpoint));
-
-            assert!(
-                check_not_self_move(&config).await.is_ok(),
+            assert_ne!(
+                service_endpoint(None, Some("us-east-1")),
+                service_endpoint(endpoint, Some(region)),
                 "{region} {endpoint:?}"
             );
         }
@@ -851,8 +926,8 @@ mod tests {
 
     /// Within one partition a bucket name identifies one bucket, whichever
     /// region or endpoint of the partition is used.
-    #[tokio::test]
-    async fn self_move_within_one_aws_partition_is_rejected() {
+    #[test]
+    fn endpoints_of_one_aws_partition_are_the_same_service() {
         for (source_region, target_region, target_endpoint) in [
             ("us-east-1", "eu-west-1", None),
             ("us-east-1", "us-east-1", Some("https://s3.amazonaws.com")),
@@ -939,27 +1014,23 @@ mod tests {
                 Some("https://s3.dualstack.us-isof-south-1.api.aws.hci.ic.gov"),
             ),
         ] {
-            let mut config = self_move_shaped_config();
-            config.source_client_config = Some(client_config_in_region(source_region, None));
-            config.target_client_config =
-                Some(client_config_in_region(target_region, target_endpoint));
-
-            assert!(
-                check_not_self_move(&config).await.is_err(),
+            assert_eq!(
+                service_endpoint(None, Some(source_region)),
+                service_endpoint(target_endpoint, Some(target_region)),
                 "{source_region} -> {target_region} {target_endpoint:?}"
             );
         }
     }
 
     /// Only the AWS domains themselves are AWS, not names that contain them.
-    #[tokio::test]
-    async fn aws_lookalike_endpoint_is_not_the_default_endpoint() {
+    #[test]
+    fn aws_lookalike_endpoint_is_not_the_default_endpoint() {
         for endpoint in ["http://notamazonaws.com", "http://amazonaws.com.example"] {
-            let mut config = self_move_shaped_config();
-            config.source_client_config = Some(client_config_with_endpoint(None));
-            config.target_client_config = Some(client_config_with_endpoint(Some(endpoint)));
-
-            assert!(check_not_self_move(&config).await.is_ok(), "{endpoint}");
+            assert_ne!(
+                service_endpoint(None, Some("us-east-1")),
+                service_endpoint(Some(endpoint), Some("us-east-1")),
+                "{endpoint}"
+            );
         }
     }
 
