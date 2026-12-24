@@ -363,7 +363,9 @@ Supported path forms for `<SOURCE>` / `<TARGET>`:
 | `/local/path`    | Local filesystem path                            |
 | `-`              | stdin or stdout                                  |
 
-Most long flags also read from an uppercase-underscore environment variable of the same name (for example `--max-parallel-uploads` ↔ `MAX_PARALLEL_UPLOADS`). Precedence: CLI arguments > environment variables > defaults. Options whose names are too generic (e.g., `--dry-run`, `--content-type`, `--tagging`) are not read from environment variables, to avoid conflicts with variables set for other purposes; `s3util <command> -h` shows `[env: ...]` next to each option that is.
+Only the options in the following sections of `s3util <command> --help` are also read from an uppercase-underscore environment variable of the same name (for example `--max-parallel-uploads` ↔ `MAX_PARALLEL_UPLOADS`): AWS Configuration, Source Options, Target Options, Performance, Encryption, Tracing/Logging, Retry Options and Timeout Options (except `--sse`, `--aws-config-file` and `--aws-shared-credentials-file`). `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` are read by the AWS SDK. Precedence: CLI arguments > environment variables > defaults.
+
+The other options must be specified on the command line, so that a variable set for another purpose cannot change what s3util does. If a variable that was supported in v1.13.0 or earlier but no longer is (e.g. `DRY_RUN`, `SOURCE_VERSION_ID`, `DISABLE_ETAG_VERIFY`) is set for an option of the command, s3util exits with an error (exit code `2`), so that it is not silently ignored. Unset it for s3util if another tool needs it, e.g. `env -u CONTENT_TYPE s3util ...`.
 
 The examples below describe the `cp` and `mv` commands. For details on other commands (`head-bucket`, `head-object`, `rm`, the bucket-management wrappers, etc.), run `s3util -h` for the top-level subcommand list and `s3util <command> -h` for per-command options.
 

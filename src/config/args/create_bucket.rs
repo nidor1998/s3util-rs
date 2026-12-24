@@ -29,7 +29,6 @@ pub struct CreateBucketArgs {
     /// `--create-bucket-configuration`.
     #[arg(
         long,
-        env,
         value_parser = parse_bucket_namespace,
         requires = "create_bucket_configuration",
         help_heading = "Bucket Options"
@@ -41,7 +40,6 @@ pub struct CreateBucketArgs {
     /// only usable together with — `--bucket-namespace`.
     #[arg(
         long,
-        env,
         value_parser = parse_create_bucket_configuration,
         requires = "bucket_namespace",
         help_heading = "Bucket Options"
@@ -55,7 +53,6 @@ pub struct CreateBucketArgs {
     /// Skip create if the bucket already exists.
     #[arg(
         long,
-        env,
         default_value_t = false,
         help_heading = "General",
         long_help = r#"Skip the create if the bucket already exists.

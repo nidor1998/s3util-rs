@@ -1,13 +1,15 @@
 use anyhow::{Result, anyhow};
 use tracing::{error, info};
+use url::Url;
 
 use s3util_rs::Config;
+use s3util_rs::config::ClientConfig;
 use s3util_rs::types::StoragePath;
 
 use crate::cli::{CopyPhase, ExitStatus, extract_keys, run_copy_phase};
 
 pub async fn run_mv(config: Config) -> Result<ExitStatus> {
-    check_not_self_move(&config)?;
+    check_not_self_move(&config).await?;
 
     let phase = run_copy_phase(config.clone()).await?;
     apply_mv_decision_tree(config, phase).await
@@ -23,20 +25,23 @@ pub async fn run_mv(config: Config) -> Result<ExitStatus> {
 /// `mv s3://b/dir/file s3://b/dir/` resolves to the source key itself.
 ///
 /// Two escapes keep legitimate moves working:
-/// - Different source/target endpoints are different services, where equal
-///   bucket and key names still name two distinct objects (e.g. migrating
-///   between two MinIO instances that share a bucket name). Credentials and
-///   profiles are deliberately NOT compared: two profiles can address the
-///   same object, and the guard must still fire then.
+/// - Different source/target endpoints (as resolved by the SDK, see
+///   `resolve_endpoint`) are different services, where equal bucket and key
+///   names still name two distinct objects (e.g. migrating between two MinIO
+///   instances that share a bucket name). So are two AWS partitions (e.g.
+///   `aws` and `aws-cn`), but not two endpoints or regions of one partition.
+///   Credentials and profiles are deliberately NOT compared: two profiles can
+///   address the same object, and the guard must still fire then.
 /// - An explicit `--source-version-id` turns the same-key `mv` into "promote
 ///   that version": the copy publishes it as the newest version and the
 ///   delete removes only the copied version, so nothing is destroyed. The
 ///   `null` pseudo-version is excluded — on an unversioned or suspended
 ///   bucket the copy overwrites the `null` version itself, and the delete
 ///   would then remove the object the copy just wrote.
+///   An empty version ID is excluded as well, as it names no version.
 ///
 /// Checked before the copy runs, so nothing is transferred or deleted.
-fn check_not_self_move(config: &Config) -> Result<()> {
+async fn check_not_self_move(config: &Config) -> Result<()> {
     let (
         StoragePath::S3 {
             bucket: source_bucket,
@@ -55,20 +60,6 @@ fn check_not_self_move(config: &Config) -> Result<()> {
         return Ok(());
     }
 
-    // Endpoint comparison is textual and best-effort: two spellings of the
-    // same endpoint make the guard err on the side of allowing the move.
-    let source_endpoint = config
-        .source_client_config
-        .as_ref()
-        .and_then(|c| c.endpoint_url.as_deref());
-    let target_endpoint = config
-        .target_client_config
-        .as_ref()
-        .and_then(|c| c.endpoint_url.as_deref());
-    if source_endpoint != target_endpoint {
-        return Ok(());
-    }
-
     let (source_key, target_key) = extract_keys(config)?;
     if source_key != target_key {
         return Ok(());
@@ -77,7 +68,14 @@ fn check_not_self_move(config: &Config) -> Result<()> {
     if config
         .version_id
         .as_deref()
-        .is_some_and(|version_id| version_id != "null")
+        .is_some_and(|version_id| !version_id.is_empty() && version_id != "null")
+    {
+        return Ok(());
+    }
+
+    // Compared last, as resolving the endpoints reads the AWS config files.
+    if resolve_endpoint(config.source_client_config.as_ref()).await
+        != resolve_endpoint(config.target_client_config.as_ref()).await
     {
         return Ok(());
     }
@@ -88,6 +86,140 @@ fn check_not_self_move(config: &Config) -> Result<()> {
          would delete the object it just wrote; use cp to rewrite an object \
          in place"
     ))
+}
+
+/// The service an S3 client talks to. Within one service, a bucket name
+/// identifies one bucket.
+#[derive(Debug, PartialEq, Eq)]
+enum ServiceEndpoint {
+    /// An AWS partition: bucket names are unique within it, whichever region or
+    /// endpoint is used, but not across partitions.
+    Aws(&'static str),
+    Custom(String),
+}
+
+const DEFAULT_PARTITION: &str = "aws";
+
+/// Returns the service the S3 client will use, comparable between source and
+/// target.
+///
+/// The endpoint is resolved as the SDK does, because it can come from a profile
+/// or an environment variable as well as from the command line. The partition of
+/// AWS is taken from the endpoint host, or from the region with the default
+/// endpoint. Two host names of one custom service (e.g. `localhost` and
+/// `127.0.0.1`) are not recognised as the same endpoint.
+async fn resolve_endpoint(client_config: Option<&ClientConfig>) -> ServiceEndpoint {
+    let (endpoint_url, region) = match client_config {
+        Some(client_config) => client_config.custom_endpoint_url_and_region().await,
+        None => (None, None),
+    };
+
+    service_endpoint(endpoint_url.as_deref(), region.as_deref())
+}
+
+/// Returns the service at a resolved custom endpoint URL, or at the default
+/// endpoint of the region if there is none.
+fn service_endpoint(endpoint_url: Option<&str>, region: Option<&str>) -> ServiceEndpoint {
+    let Some(endpoint_url) = endpoint_url else {
+        return ServiceEndpoint::Aws(region.map_or(DEFAULT_PARTITION, partition_of_region));
+    };
+
+    // Parsing normalizes the case of the scheme and the host, the default port
+    // and an empty path. The SDK reports an invalid URL when it is used.
+    let Ok(url) = Url::parse(endpoint_url) else {
+        return ServiceEndpoint::Custom(endpoint_url.to_string());
+    };
+
+    match url.host_str().and_then(partition_of_aws_host) {
+        Some(partition) => ServiceEndpoint::Aws(partition),
+        None => ServiceEndpoint::Custom(url.as_str().trim_end_matches('/').to_string()),
+    }
+}
+
+/// Returns the partition of a region. As in the SDK, a region of no known
+/// partition belongs to the default one.
+///
+/// This table and the one in `partition_of_aws_host` mirror the partitions
+/// embedded in the SDK (`endpoint_lib.rs` of `aws-sdk-s3`), which it does not
+/// expose. A partition missing here can let a self-move through.
+fn partition_of_region(region: &str) -> &'static str {
+    [
+        ("cn-", "aws-cn"),
+        ("us-gov-", "aws-us-gov"),
+        ("us-iso-", "aws-iso"),
+        ("us-isob-", "aws-iso-b"),
+        ("eu-isoe-", "aws-iso-e"),
+        ("us-isof-", "aws-iso-f"),
+        ("eusc-", "aws-eusc"),
+    ]
+    .into_iter()
+    .find(|(prefix, _)| region.starts_with(prefix))
+    .map_or(DEFAULT_PARTITION, |(_, partition)| partition)
+}
+
+/// Returns the partition of an AWS endpoint host, or `None` if the host is not
+/// in an AWS domain or names a customer's own server.
+fn partition_of_aws_host(host: &str) -> Option<&'static str> {
+    let (suffix, partition) = [
+        (".amazonaws.com", DEFAULT_PARTITION),
+        (".api.aws", DEFAULT_PARTITION),
+        (".amazonaws.com.cn", "aws-cn"),
+        (".api.amazonwebservices.com.cn", "aws-cn"),
+        (".c2s.ic.gov", "aws-iso"),
+        (".api.aws.ic.gov", "aws-iso"),
+        (".sc2s.sgov.gov", "aws-iso-b"),
+        (".api.aws.scloud", "aws-iso-b"),
+        (".cloud.adc-e.uk", "aws-iso-e"),
+        (".api.cloud-aws.adc-e.uk", "aws-iso-e"),
+        (".csp.hci.ic.gov", "aws-iso-f"),
+        (".api.aws.hci.ic.gov", "aws-iso-f"),
+        (".amazonaws.eu", "aws-eusc"),
+        (".api.amazonwebservices.eu", "aws-eusc"),
+    ]
+    .into_iter()
+    .find(|(suffix, _)| host.ends_with(suffix))?;
+
+    if is_customer_host(host.strip_suffix(suffix)?) {
+        return None;
+    }
+
+    // GovCloud shares its domains with the default partition, so only the region
+    // in the host tells them apart. Legacy hosts join it to the service name
+    // (e.g. `s3-us-gov-west-1.amazonaws.com`).
+    let is_gov_cloud = partition == DEFAULT_PARTITION
+        && host.split('.').any(|label| {
+            let region = label
+                .strip_prefix("s3-fips-")
+                .or_else(|| label.strip_prefix("s3-"))
+                .unwrap_or(label);
+            partition_of_region(region) == "aws-us-gov"
+        });
+
+    Some(if is_gov_cloud {
+        "aws-us-gov"
+    } else {
+        partition
+    })
+}
+
+/// Returns true if a host in an AWS domain, given without the domain, is the
+/// public DNS name of an EC2 instance or a load balancer, which can serve any
+/// S3-compatible storage.
+///
+/// Only these names are excluded, rather than accepting only known S3 names: an
+/// S3 endpoint missing from such a list could let a self-move through.
+fn is_customer_host(host: &str) -> bool {
+    let mut labels = host.rsplit('.');
+    match (labels.next(), labels.next()) {
+        // `ec2-*.compute-1` (us-east-1) and `ec2-*.<region>.compute`
+        (Some("compute-1" | "compute"), Some(_)) => true,
+        // `<name>.<region>.elb` (Application and Classic Load Balancer)
+        (Some("elb"), Some(_)) => true,
+        // `<name>.elb.<region>` (Network Load Balancer), but not a bucket named
+        // `elb` at a legacy endpoint (`elb.s3`, `elb.s3-<region>`)
+        (Some(region), Some("elb")) => !region.starts_with("s3") && labels.next().is_some(),
+        _ => false,
+    }
 }
 
 async fn apply_mv_decision_tree(config: Config, phase: CopyPhase) -> Result<ExitStatus> {
@@ -171,7 +303,7 @@ mod tests {
     use aws_sdk_s3::types::{ChecksumMode, ObjectPart, Tagging};
     use aws_smithy_types::checksum_config::RequestChecksumCalculation;
     use leaky_bucket::RateLimiter;
-    use s3util_rs::config::{CLITimeoutConfig, ClientConfig, RetryConfig, TransferConfig};
+    use s3util_rs::config::{CLITimeoutConfig, RetryConfig, TransferConfig};
     use s3util_rs::storage::{Storage, StorageTrait};
     use s3util_rs::transfer::TransferOutcome;
     use s3util_rs::types::token::{PipelineCancellationToken, create_pipeline_cancellation_token};
@@ -443,8 +575,8 @@ mod tests {
     /// `mv s3://b/k s3://b/k` is copy-then-delete onto the same object, which
     /// destroys it on an unversioned bucket. It must be rejected before the
     /// copy runs.
-    #[test]
-    fn self_move_identical_keys_is_rejected() {
+    #[tokio::test]
+    async fn self_move_identical_keys_is_rejected() {
         let mut config = minimal_config();
         config.source = StoragePath::S3 {
             bucket: "b".to_string(),
@@ -455,7 +587,9 @@ mod tests {
             prefix: "dir/file.txt".to_string(),
         };
 
-        let err = check_not_self_move(&config).expect_err("self-move must be rejected");
+        let err = check_not_self_move(&config)
+            .await
+            .expect_err("self-move must be rejected");
         assert!(
             err.to_string().contains("onto itself"),
             "error must explain the self-move, got: {err}"
@@ -464,8 +598,8 @@ mod tests {
 
     /// The directory-style form resolves to the source key by appending the
     /// basename, so it is the same data-loss case spelled differently.
-    #[test]
-    fn self_move_via_directory_style_target_is_rejected() {
+    #[tokio::test]
+    async fn self_move_via_directory_style_target_is_rejected() {
         let mut config = minimal_config();
         config.source = StoragePath::S3 {
             bucket: "b".to_string(),
@@ -477,15 +611,15 @@ mod tests {
         };
 
         assert!(
-            check_not_self_move(&config).is_err(),
+            check_not_self_move(&config).await.is_err(),
             "`mv s3://b/dir/file.txt s3://b/dir/` resolves to the source key and must be rejected"
         );
     }
 
     /// `mv s3://b/file.txt s3://b` — a bucket-only target resolves by appending
     /// the source basename, which for a root-level source is the source key.
-    #[test]
-    fn self_move_via_bucket_only_target_is_rejected() {
+    #[tokio::test]
+    async fn self_move_via_bucket_only_target_is_rejected() {
         let mut config = minimal_config();
         config.source = StoragePath::S3 {
             bucket: "b".to_string(),
@@ -497,15 +631,15 @@ mod tests {
         };
 
         assert!(
-            check_not_self_move(&config).is_err(),
+            check_not_self_move(&config).await.is_err(),
             "`mv s3://b/file.txt s3://b` resolves to the source key and must be rejected"
         );
     }
 
     /// The same bucket-only target is a legitimate move when the source lives in
     /// a subdirectory — it relocates the object to the bucket root.
-    #[test]
-    fn bucket_only_target_from_subdirectory_is_allowed() {
+    #[tokio::test]
+    async fn bucket_only_target_from_subdirectory_is_allowed() {
         let mut config = minimal_config();
         config.source = StoragePath::S3 {
             bucket: "b".to_string(),
@@ -517,13 +651,13 @@ mod tests {
         };
 
         assert!(
-            check_not_self_move(&config).is_ok(),
+            check_not_self_move(&config).await.is_ok(),
             "moving dir/file.txt to the bucket root is a genuine move"
         );
     }
 
-    #[test]
-    fn genuine_moves_are_allowed() {
+    #[tokio::test]
+    async fn genuine_moves_are_allowed() {
         // Same bucket, different key.
         let mut config = minimal_config();
         config.source = StoragePath::S3 {
@@ -534,40 +668,40 @@ mod tests {
             bucket: "b".to_string(),
             prefix: "b.txt".to_string(),
         };
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
 
         // Same key, different bucket.
         config.target = StoragePath::S3 {
             bucket: "other".to_string(),
             prefix: "a.txt".to_string(),
         };
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
 
         // Directory-style target that resolves to a different key.
         config.target = StoragePath::S3 {
             bucket: "b".to_string(),
             prefix: "dir/".to_string(),
         };
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
 
         // Non-S3 target is never a self-move.
         config.target = StoragePath::Local(PathBuf::from("/tmp/a.txt"));
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
 
         // Stdio on either side is never a self-move (rejected earlier by clap,
         // but the guard must not misfire or panic on it).
         config.target = StoragePath::Stdio;
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
         config.source = StoragePath::Stdio;
         config.target = StoragePath::S3 {
             bucket: "b".to_string(),
             prefix: "a.txt".to_string(),
         };
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
 
         // Local source to S3 target — different storage kinds, never a self-move.
         config.source = StoragePath::Local(PathBuf::from("/tmp/a.txt"));
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
     }
 
     /// A `ClientConfig` that matters to `check_not_self_move` only through its
@@ -579,7 +713,8 @@ mod tests {
                 aws_shared_credentials_file: None,
             },
             credential: S3Credentials::FromEnvironment,
-            region: None,
+            // Set so that loading the SDK config does not look the region up.
+            region: Some("us-east-1".to_string()),
             endpoint_url: endpoint_url.map(String::from),
             force_path_style: false,
             accelerate: false,
@@ -618,8 +753,8 @@ mod tests {
     /// The same bucket and key on two different endpoints are two distinct
     /// objects — e.g. migrating between two MinIO instances that share a
     /// bucket name — so the guard must not fire across endpoints.
-    #[test]
-    fn same_names_on_different_endpoints_are_not_a_self_move() {
+    #[tokio::test]
+    async fn same_names_on_different_endpoints_are_not_a_self_move() {
         let mut config = self_move_shaped_config();
         config.source_client_config =
             Some(client_config_with_endpoint(Some("http://old-storage:9000")));
@@ -627,7 +762,7 @@ mod tests {
             Some(client_config_with_endpoint(Some("http://new-storage:9000")));
 
         assert!(
-            check_not_self_move(&config).is_ok(),
+            check_not_self_move(&config).await.is_ok(),
             "equal bucket/key names on two different endpoints are two different objects"
         );
     }
@@ -635,25 +770,268 @@ mod tests {
     /// One side on AWS (no endpoint override), the other on a custom endpoint:
     /// different services as well.
     #[test]
-    fn same_names_with_one_custom_endpoint_are_not_a_self_move() {
-        let mut config = self_move_shaped_config();
-        config.source_client_config = Some(client_config_with_endpoint(None));
-        config.target_client_config = Some(client_config_with_endpoint(Some("http://minio:9000")));
-
-        assert!(check_not_self_move(&config).is_ok());
+    fn default_and_custom_endpoints_are_different_services() {
+        assert_ne!(
+            service_endpoint(None, Some("us-east-1")),
+            service_endpoint(Some("http://minio:9000"), Some("us-east-1"))
+        );
     }
 
     /// Equal explicit endpoints are the same service, so the guard must still
     /// fire — the endpoint escape must not swallow the actual data-loss case.
     /// Credentials are deliberately not consulted: two different profiles can
     /// address the same object.
-    #[test]
-    fn self_move_on_the_same_explicit_endpoint_is_still_rejected() {
+    #[tokio::test]
+    async fn self_move_on_the_same_explicit_endpoint_is_still_rejected() {
         let mut config = self_move_shaped_config();
         config.source_client_config = Some(client_config_with_endpoint(Some("http://minio:9000")));
         config.target_client_config = Some(client_config_with_endpoint(Some("http://minio:9000")));
 
-        assert!(check_not_self_move(&config).is_err());
+        assert!(check_not_self_move(&config).await.is_err());
+    }
+
+    /// Two spellings of one endpoint are the same service.
+    #[tokio::test]
+    async fn self_move_on_differently_spelled_endpoints_is_rejected() {
+        for (source, target) in [
+            ("http://minio:9000", "http://minio:9000/"),
+            ("http://minio:9000", "HTTP://MinIO:9000"),
+            ("https://minio", "https://minio:443"),
+        ] {
+            let mut config = self_move_shaped_config();
+            config.source_client_config = Some(client_config_with_endpoint(Some(source)));
+            config.target_client_config = Some(client_config_with_endpoint(Some(target)));
+
+            assert!(
+                check_not_self_move(&config).await.is_err(),
+                "{source} and {target} are the same endpoint"
+            );
+        }
+    }
+
+    /// An AWS endpoint given explicitly is the same service as the default
+    /// one, where a bucket name identifies one bucket.
+    #[test]
+    fn default_and_explicit_aws_endpoints_are_the_same_service() {
+        assert_eq!(
+            service_endpoint(None, Some("us-east-1")),
+            service_endpoint(
+                Some("https://s3.us-east-1.amazonaws.com"),
+                Some("us-east-1")
+            )
+        );
+    }
+
+    /// EC2 instances and load balancers have names in the AWS domains, but each
+    /// can serve its own S3-compatible storage.
+    #[test]
+    fn customer_hosts_in_aws_domains_are_custom_services() {
+        for (source, target) in [
+            (
+                "http://ec2-203-0-113-25.compute-1.amazonaws.com:9000",
+                "http://ec2-203-0-113-26.compute-1.amazonaws.com:9000",
+            ),
+            (
+                "http://ec2-203-0-113-25.us-west-2.compute.amazonaws.com:9000",
+                "http://ec2-203-0-113-26.us-west-2.compute.amazonaws.com:9000",
+            ),
+            (
+                "http://ec2-203-0-113-25.cn-north-1.compute.amazonaws.com.cn:9000",
+                "http://ec2-203-0-113-26.cn-north-1.compute.amazonaws.com.cn:9000",
+            ),
+            (
+                "http://minio-a-1234567890.us-east-1.elb.amazonaws.com",
+                "http://minio-b-1234567890.us-east-1.elb.amazonaws.com",
+            ),
+            (
+                "http://minio-a-0123456789abcdef.elb.us-east-1.amazonaws.com",
+                "http://minio-b-0123456789abcdef.elb.us-east-1.amazonaws.com",
+            ),
+        ] {
+            let source = service_endpoint(Some(source), Some("us-east-1"));
+            let target = service_endpoint(Some(target), Some("us-east-1"));
+
+            assert!(matches!(source, ServiceEndpoint::Custom(_)), "{source:?}");
+            assert_ne!(source, target);
+        }
+    }
+
+    /// Every form of S3 endpoint must stay AWS: one taken for a custom service
+    /// would let a self-move through.
+    #[test]
+    fn s3_endpoint_forms_are_aws() {
+        for endpoint in [
+            "https://s3-us-west-2.amazonaws.com",
+            "https://s3-fips.us-east-1.amazonaws.com",
+            "https://s3-accelerate.amazonaws.com",
+            "https://s3-accelerate.dualstack.amazonaws.com",
+            "https://bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+            "https://ap-123456789012.s3-accesspoint.us-east-1.amazonaws.com",
+            "https://s3express-use1-az4.us-east-1.amazonaws.com",
+            // Buckets named like the customer hosts.
+            "https://compute.s3.us-east-1.amazonaws.com",
+            "https://elb.s3.amazonaws.com",
+            "https://my.elb.s3.amazonaws.com",
+            "https://my.elb.s3-us-west-2.amazonaws.com",
+        ] {
+            assert_eq!(
+                service_endpoint(Some(endpoint), Some("us-east-1")),
+                ServiceEndpoint::Aws("aws"),
+                "{endpoint}"
+            );
+        }
+    }
+
+    /// Bucket names are unique only within an AWS partition, so equal names in
+    /// two partitions are two distinct objects.
+    #[test]
+    fn aws_partitions_are_different_services() {
+        for (region, endpoint) in [
+            ("cn-north-1", None),
+            ("cn-north-1", Some("https://s3.cn-north-1.amazonaws.com.cn")),
+            (
+                "cn-north-1",
+                Some("https://s3.dualstack.cn-north-1.api.amazonwebservices.com.cn"),
+            ),
+            ("us-gov-west-1", None),
+            (
+                "us-gov-west-1",
+                Some("https://s3.us-gov-west-1.amazonaws.com"),
+            ),
+            (
+                "us-gov-west-1",
+                Some("https://s3-fips.dualstack.us-gov-west-1.api.aws"),
+            ),
+            (
+                "us-gov-west-1",
+                Some("https://s3-us-gov-west-1.amazonaws.com"),
+            ),
+            (
+                "us-gov-west-1",
+                Some("https://s3-fips-us-gov-west-1.amazonaws.com"),
+            ),
+            ("us-iso-east-1", None),
+            ("us-isob-east-1", None),
+            ("eusc-de-east-1", None),
+            ("eu-isoe-west-1", None),
+            ("us-isof-south-1", None),
+        ] {
+            assert_ne!(
+                service_endpoint(None, Some("us-east-1")),
+                service_endpoint(endpoint, Some(region)),
+                "{region} {endpoint:?}"
+            );
+        }
+    }
+
+    /// Within one partition a bucket name identifies one bucket, whichever
+    /// region or endpoint of the partition is used.
+    #[test]
+    fn endpoints_of_one_aws_partition_are_the_same_service() {
+        for (source_region, target_region, target_endpoint) in [
+            ("us-east-1", "eu-west-1", None),
+            ("us-east-1", "us-east-1", Some("https://s3.amazonaws.com")),
+            (
+                "us-east-1",
+                "us-east-1",
+                Some("https://s3.dualstack.us-east-1.api.aws"),
+            ),
+            // Only a region label selects GovCloud, not any label containing it.
+            (
+                "us-east-1",
+                "us-east-1",
+                Some("https://my-us-gov-data.s3.us-east-1.amazonaws.com"),
+            ),
+            ("cn-north-1", "cn-northwest-1", None),
+            (
+                "cn-north-1",
+                "cn-north-1",
+                Some("https://s3.cn-north-1.amazonaws.com.cn"),
+            ),
+            (
+                "cn-north-1",
+                "cn-north-1",
+                Some("https://s3.dualstack.cn-north-1.api.amazonwebservices.com.cn"),
+            ),
+            (
+                "us-gov-west-1",
+                "us-gov-west-1",
+                Some("https://s3.us-gov-west-1.amazonaws.com"),
+            ),
+            (
+                "us-gov-west-1",
+                "us-gov-east-1",
+                Some("https://s3-fips.dualstack.us-gov-east-1.api.aws"),
+            ),
+            (
+                "us-iso-east-1",
+                "us-iso-east-1",
+                Some("https://s3.us-iso-east-1.c2s.ic.gov"),
+            ),
+            (
+                "us-isob-east-1",
+                "us-isob-east-1",
+                Some("https://s3.us-isob-east-1.sc2s.sgov.gov"),
+            ),
+            (
+                "us-iso-east-1",
+                "us-iso-east-1",
+                Some("https://s3.dualstack.us-iso-east-1.api.aws.ic.gov"),
+            ),
+            (
+                "us-isob-east-1",
+                "us-isob-east-1",
+                Some("https://s3.dualstack.us-isob-east-1.api.aws.scloud"),
+            ),
+            (
+                "eusc-de-east-1",
+                "eusc-de-east-1",
+                Some("https://s3.eusc-de-east-1.amazonaws.eu"),
+            ),
+            (
+                "eusc-de-east-1",
+                "eusc-de-east-1",
+                Some("https://s3.dualstack.eusc-de-east-1.api.amazonwebservices.eu"),
+            ),
+            (
+                "eu-isoe-west-1",
+                "eu-isoe-west-1",
+                Some("https://s3.eu-isoe-west-1.cloud.adc-e.uk"),
+            ),
+            (
+                "eu-isoe-west-1",
+                "eu-isoe-west-1",
+                Some("https://s3.dualstack.eu-isoe-west-1.api.cloud-aws.adc-e.uk"),
+            ),
+            (
+                "us-isof-south-1",
+                "us-isof-south-1",
+                Some("https://s3.us-isof-south-1.csp.hci.ic.gov"),
+            ),
+            (
+                "us-isof-south-1",
+                "us-isof-south-1",
+                Some("https://s3.dualstack.us-isof-south-1.api.aws.hci.ic.gov"),
+            ),
+        ] {
+            assert_eq!(
+                service_endpoint(None, Some(source_region)),
+                service_endpoint(target_endpoint, Some(target_region)),
+                "{source_region} -> {target_region} {target_endpoint:?}"
+            );
+        }
+    }
+
+    /// Only the AWS domains themselves are AWS, not names that contain them.
+    #[test]
+    fn aws_lookalike_endpoint_is_not_the_default_endpoint() {
+        for endpoint in ["http://notamazonaws.com", "http://amazonaws.com.example"] {
+            assert_ne!(
+                service_endpoint(None, Some("us-east-1")),
+                service_endpoint(Some(endpoint), Some("us-east-1")),
+                "{endpoint}"
+            );
+        }
     }
 
     /// An explicit `--source-version-id` makes the same-key mv the "promote a
@@ -661,23 +1039,33 @@ mod tests {
     /// and the delete removes only the copied version
     /// (`apply_mv_decision_tree` resolves the delete's version-id from
     /// `config.version_id` first), so nothing is destroyed.
-    #[test]
-    fn self_move_with_explicit_version_id_is_allowed_as_version_promotion() {
+    #[tokio::test]
+    async fn self_move_with_explicit_version_id_is_allowed_as_version_promotion() {
         let mut config = self_move_shaped_config();
         config.version_id = Some("3sL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY".to_string());
 
-        assert!(check_not_self_move(&config).is_ok());
+        assert!(check_not_self_move(&config).await.is_ok());
     }
 
     /// ...except the `null` pseudo-version: on an unversioned or suspended
     /// bucket the copy overwrites the `null` version itself, so the delete
     /// would remove the object the copy just wrote — the original hazard.
-    #[test]
-    fn self_move_with_null_pseudo_version_is_still_rejected() {
+    #[tokio::test]
+    async fn self_move_with_null_pseudo_version_is_still_rejected() {
         let mut config = self_move_shaped_config();
         config.version_id = Some("null".to_string());
 
-        assert!(check_not_self_move(&config).is_err());
+        assert!(check_not_self_move(&config).await.is_err());
+    }
+
+    /// An empty version ID (e.g. `--source-version-id "$UNSET"`) names no
+    /// version, so the move is not a version promotion.
+    #[tokio::test]
+    async fn self_move_with_empty_version_id_is_still_rejected() {
+        let mut config = self_move_shaped_config();
+        config.version_id = Some(String::new());
+
+        assert!(check_not_self_move(&config).await.is_err());
     }
 
     #[tokio::test]

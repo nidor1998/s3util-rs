@@ -19,10 +19,7 @@ pub struct PutBucketEncryptionArgs {
     /// Path to a file containing the server-side-encryption-configuration
     /// JSON (AWS-CLI shape, top-level `Rules` array), or `-` to read from
     /// stdin.
-    #[arg(
-        env = "SERVER_SIDE_ENCRYPTION_CONFIGURATION",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub server_side_encryption_configuration: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

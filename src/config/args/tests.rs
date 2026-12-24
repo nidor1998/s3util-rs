@@ -2105,57 +2105,66 @@ mod tests {
         assert!(checked >= 18, "only {checked} credential args found");
     }
 
-    // These option names are too generic to be read from the environment: a variable such as
-    // DRY_RUN, CONTENT_TYPE or POLICY may be set by a shell, a CI system or another tool for an
-    // unrelated purpose, and would silently change what s3util does.
+    // Only the options for connecting to the storages, performance, encryption, logging, retries and
+    // timeouts are read from the environment. The others decide what is transferred, verified or
+    // deleted, so a variable set for an unrelated purpose must not silently change them.
     #[test]
-    fn generic_option_names_are_not_read_from_env_in_any_subcommand() {
+    fn only_options_of_allowed_categories_are_read_from_env_in_any_subcommand() {
         use clap::CommandFactory;
 
-        const NO_ENV_OPTIONS: [&str; 16] = [
-            "dry_run",
-            "metadata",
-            "acl",
-            "sse",
-            "expires",
-            "expires_in",
-            "tagging",
-            "content_type",
-            "content_encoding",
-            "content_language",
-            "content_disposition",
-            "cache_control",
-            "if_none_match",
-            "policy",
-            "days",
-            "tier",
+        const ENV_CATEGORIES: [&str; 8] = [
+            "AWS Configuration",
+            "Source Options",
+            "Target Options",
+            "Performance",
+            "Encryption",
+            "Tracing/Logging",
+            "Retry Options",
+            "Timeout Options",
         ];
+        // The variable name SSE is too generic. AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE are
+        // read by the SDK itself, which expands `~` and ignores a missing file.
+        const NO_ENV_OPTIONS: [&str; 3] = ["sse", "aws_config_file", "aws_shared_credentials_file"];
 
-        fn check(cmd: &clap::Command, path: &str, seen: &mut std::collections::HashSet<String>) {
-            for arg in cmd.get_arguments() {
+        let command = Cli::command();
+        let mut unexpected = vec![];
+        for subcommand in command.get_subcommands() {
+            for arg in subcommand.get_arguments() {
                 let id = arg.get_id().as_str();
-                if NO_ENV_OPTIONS.contains(&id) {
-                    seen.insert(id.to_string());
-                    assert!(
-                        arg.get_env().is_none(),
-                        "{path} {id}: must not be read from an environment variable"
-                    );
+                let expected = arg
+                    .get_help_heading()
+                    .is_some_and(|heading| ENV_CATEGORIES.contains(&heading))
+                    && !NO_ENV_OPTIONS.contains(&id);
+                if arg.get_env().is_some() != expected {
+                    unexpected.push(format!("{} {id}", subcommand.get_name()));
                 }
             }
-            for sub in cmd.get_subcommands() {
-                check(sub, &format!("{path} {}", sub.get_name()), seen);
-            }
         }
+        assert!(
+            unexpected.is_empty(),
+            "unexpected environment variable support: {unexpected:?}"
+        );
+    }
 
-        let cmd = Cli::command();
-        let mut seen = std::collections::HashSet::new();
-        check(&cmd, cmd.get_name(), &mut seen);
-        // Every listed name must exist somewhere, so a renamed option cannot slip out of the check.
-        for name in NO_ENV_OPTIONS {
-            assert!(
-                seen.contains(name),
-                "option {name} not found in any subcommand"
-            );
+    // An option must not be read from the environment by one subcommand and rejected by another.
+    #[test]
+    fn env_support_of_an_option_is_the_same_in_every_subcommand() {
+        use clap::CommandFactory;
+        use std::collections::HashMap;
+
+        let command = Cli::command();
+        let mut support: HashMap<String, bool> = HashMap::new();
+        for subcommand in command.get_subcommands() {
+            for arg in subcommand.get_arguments() {
+                let id = arg.get_id().to_string();
+                let has_env = arg.get_env().is_some();
+                assert_eq!(
+                    *support.entry(id.clone()).or_insert(has_env),
+                    has_env,
+                    "{} {id}",
+                    subcommand.get_name()
+                );
+            }
         }
     }
 

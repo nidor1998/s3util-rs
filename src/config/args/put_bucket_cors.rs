@@ -18,10 +18,7 @@ pub struct PutBucketCorsArgs {
 
     /// Path to a file containing the cors-configuration JSON (AWS-CLI shape,
     /// top-level `CORSRules` array), or `-` to read from stdin.
-    #[arg(
-        env = "CORS_CONFIGURATION",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub cors_configuration: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

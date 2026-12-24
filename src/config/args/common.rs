@@ -118,24 +118,26 @@ pub(crate) const EXPRESS_ONEZONE_SPECIFIED_FOR_OBJECT_ANNOTATION: &str =
 #[derive(Parser, Clone, Debug)]
 pub struct CommonTransferArgs {
     /// Show progress bar.
-    #[arg(long, env, default_value_t = DEFAULT_SHOW_PROGRESS, help_heading = "General")]
+    #[arg(long, default_value_t = DEFAULT_SHOW_PROGRESS, help_heading = "General")]
     pub show_progress: bool,
 
     /// Show what would happen without performing any S3 mutating operation.
     #[arg(long, default_value_t = DEFAULT_DRY_RUN, help_heading = "General")]
     pub dry_run: bool,
 
-    #[arg(long, env, default_value_t = DEFAULT_SERVER_SIDE_COPY, help_heading = "General",
+    #[arg(long, default_value_t = DEFAULT_SERVER_SIDE_COPY, help_heading = "General",
     long_help = r#"Use server-side copy. This option is only available when both source and target are S3 storage.
 It cannot work between different object storages or regions."#)]
     pub server_side_copy: bool,
 
+    // Not read from AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE: the SDK reads them itself, with
+    // `~` expanded and a missing file treated as empty. A path given here is read as is and must exist.
     /// Location of the file that the AWS CLI uses to store configuration profiles
-    #[arg(long, env, value_name = "FILE", help_heading = "AWS Configuration")]
+    #[arg(long, value_name = "FILE", help_heading = "AWS Configuration")]
     pub aws_config_file: Option<PathBuf>,
 
     /// Location of the file that the AWS CLI uses to store access keys
-    #[arg(long, env, value_name = "FILE", help_heading = "AWS Configuration")]
+    #[arg(long, value_name = "FILE", help_heading = "AWS Configuration")]
     pub aws_shared_credentials_file: Option<PathBuf>,
 
     /// Source AWS CLI profile
@@ -232,32 +234,32 @@ Valid choices: STANDARD | REDUCED_REDUNDANCY | STANDARD_IA | ONEZONE_IA | INTELL
                DEEP_ARCHIVE | GLACIER_IR | EXPRESS_ONEZONE"#)]
     pub storage_class: Option<String>,
 
-    #[arg(long, env, value_parser = checksum_algorithm::parse_checksum_algorithm, help_heading = "Verification",
+    #[arg(long, value_parser = checksum_algorithm::parse_checksum_algorithm, help_heading = "Verification",
     long_help = r#"Additional checksum algorithm for upload.
 Valid choices: CRC32 | CRC32C | CRC64NVME | SHA1 | SHA256 | SHA512 | MD5 | XXHASH128 | XXHASH3 | XXHASH64"#)]
     pub additional_checksum_algorithm: Option<String>,
 
-    #[arg(long, env, default_value_t = DEFAULT_FULL_OBJECT_CHECKSUM, help_heading = "Verification", long_help=r#"Use full object checksum for verification. CRC64NVME automatically uses full object checksum.
+    #[arg(long, default_value_t = DEFAULT_FULL_OBJECT_CHECKSUM, help_heading = "Verification", long_help=r#"Use full object checksum for verification. CRC64NVME automatically uses full object checksum.
 This option cannot be used with SHA1/SHA256/SHA512/MD5/XXHASH128/XXHASH3/XXHASH64 additional checksum."#)]
     pub full_object_checksum: bool,
 
     /// Enable additional checksum for download
-    #[arg(long, env, default_value_t = DEFAULT_ENABLE_ADDITIONAL_CHECKSUM, help_heading = "Verification")]
+    #[arg(long, default_value_t = DEFAULT_ENABLE_ADDITIONAL_CHECKSUM, help_heading = "Verification")]
     pub enable_additional_checksum: bool,
 
     /// Disable default additional checksum(CRC64NVME), this option automatically enabled when source-endpoint-url or target-endpoint-url is specified.
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_DEFAULT_CHECKSUM, help_heading = "Verification")]
+    #[arg(long, default_value_t = DEFAULT_DISABLE_DEFAULT_CHECKSUM, help_heading = "Verification")]
     pub disable_default_checksum: bool,
 
     /// Disable multipart upload verification with ETag/additional checksum.
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_MULTIPART_VERIFY, help_heading = "Verification")]
+    #[arg(long, default_value_t = DEFAULT_DISABLE_MULTIPART_VERIFY, help_heading = "Verification")]
     pub disable_multipart_verify: bool,
 
     /// Disable ETag verification.
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_ETAG_VERIFY, help_heading = "Verification")]
+    #[arg(long, default_value_t = DEFAULT_DISABLE_ETAG_VERIFY, help_heading = "Verification")]
     pub disable_etag_verify: bool,
 
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_ADDITIONAL_CHECKSUM_VERIFY, help_heading = "Verification",
+    #[arg(long, default_value_t = DEFAULT_DISABLE_ADDITIONAL_CHECKSUM_VERIFY, help_heading = "Verification",
     long_help=r#"Disable additional checksum verification
 But use additional checksum for upload (The hash value is stored in the target object)."#)]
     pub disable_additional_checksum_verify: bool,
@@ -272,21 +274,21 @@ But use additional checksum for upload (The hash value is stored in the target o
 A suffix ending in a lowercase b means bits, not bytes (e.g. 64Mib = 8MiB)."#)]
     pub rate_limit_bandwidth: Option<String>,
 
-    #[arg(long, env, conflicts_with_all = ["auto_chunksize"], default_value = DEFAULT_MULTIPART_THRESHOLD, value_parser = human_bytes::check_human_bytes, help_heading = "Multipart Settings",
+    #[arg(long, conflicts_with_all = ["auto_chunksize"], default_value = DEFAULT_MULTIPART_THRESHOLD, value_parser = human_bytes::check_human_bytes, help_heading = "Multipart Settings",
     long_help=r#"Object size threshold for multipart upload.
 Allow suffixes: MB, MiB, GB, GiB.
 A suffix ending in a lowercase b means bits, not bytes (e.g. 64Mib = 8MiB).
 The larger the size, the larger the memory usage."#)]
     pub multipart_threshold: String,
 
-    #[arg(long, env, conflicts_with_all = ["auto_chunksize"], default_value = DEFAULT_MULTIPART_CHUNKSIZE, value_parser = human_bytes::check_human_bytes, help_heading = "Multipart Settings",
+    #[arg(long, conflicts_with_all = ["auto_chunksize"], default_value = DEFAULT_MULTIPART_CHUNKSIZE, value_parser = human_bytes::check_human_bytes, help_heading = "Multipart Settings",
     long_help=r#"Chunk size for multipart upload of individual files.
 Allow suffixes: MB, MiB, GB, GiB.
 A suffix ending in a lowercase b means bits, not bytes (e.g. 64Mib = 8MiB).
 The larger the size, the larger the memory usage."#)]
     pub multipart_chunksize: String,
 
-    #[arg(long, env, conflicts_with_all = ["multipart_threshold", "multipart_chunksize"], default_value_t = DEFAULT_AUTO_CHUNKSIZE, help_heading = "Multipart Settings",
+    #[arg(long, conflicts_with_all = ["multipart_threshold", "multipart_chunksize"], default_value_t = DEFAULT_AUTO_CHUNKSIZE, help_heading = "Multipart Settings",
     long_help=r#"Automatically adjusts a chunk size to match the source or target.
 It takes extra HEAD requests(1 API call per part)."#)]
     pub auto_chunksize: bool,
@@ -325,17 +327,17 @@ Example: key1=value1,key2=value2"#)]
     pub metadata: Option<String>,
 
     /// x-amz-website-redirect-location header to set on the target object
-    #[arg(long, env, help_heading = "Metadata/Headers")]
+    #[arg(long, help_heading = "Metadata/Headers")]
     pub website_redirect: Option<String>,
 
-    #[arg(long, env, default_value_t = DEFAULT_NO_SYNC_SYSTEM_METADATA, help_heading = "Metadata/Headers",
+    #[arg(long, default_value_t = DEFAULT_NO_SYNC_SYSTEM_METADATA, help_heading = "Metadata/Headers",
     long_help= r#"Do not sync system metadata
 System metadata: content-disposition, content-encoding, content-language, content-type,
                  cache-control, expires, website-redirect"#)]
     pub no_sync_system_metadata: bool,
 
     /// Do not sync user-defined metadata.
-    #[arg(long, env, default_value_t = DEFAULT_NO_SYNC_USER_DEFINED_METADATA, help_heading = "Metadata/Headers")]
+    #[arg(long, default_value_t = DEFAULT_NO_SYNC_USER_DEFINED_METADATA, help_heading = "Metadata/Headers")]
     pub no_sync_user_defined_metadata: bool,
 
     #[arg(long, conflicts_with_all = ["disable_tagging"], value_parser = tagging::parse_tagging, help_heading = "Tagging",
@@ -346,19 +348,19 @@ Example: key1=value1&key2=value2"#)]
     pub tagging: Option<String>,
 
     /// Do not copy tagging.
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_TAGGING, help_heading = "Tagging")]
+    #[arg(long, default_value_t = DEFAULT_DISABLE_TAGGING, help_heading = "Tagging")]
     pub disable_tagging: bool,
 
     /// Version ID of the source object (requires S3 source)
-    #[arg(long, env, help_heading = "Versioning")]
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), help_heading = "Versioning")]
     pub source_version_id: Option<String>,
 
-    #[arg(long, env, default_value_t = DEFAULT_ENABLE_SYNC_OBJECT_ANNOTATION, help_heading = "Object Annotation",
+    #[arg(long, default_value_t = DEFAULT_ENABLE_SYNC_OBJECT_ANNOTATION, help_heading = "Object Annotation",
     long_help=r#"Copy object annotations from the source if necessary.
 If this option is enabled, extra API calls are required."#)]
     pub enable_sync_object_annotations: bool,
 
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_CHECK_ANNOTATION_ETAG, help_heading = "Object Annotation",
+    #[arg(long, default_value_t = DEFAULT_DISABLE_CHECK_ANNOTATION_ETAG, help_heading = "Object Annotation",
     long_help=r#"Don't use ETag for update annotation checking"#)]
     pub disable_check_annotation_etag: bool,
 
@@ -490,32 +492,32 @@ Valid choices: private | public-read | public-read-write | authenticated-read | 
     pub acl: Option<String>,
 
     /// Do not try to guess the mime type of local file.
-    #[arg(long, env, default_value_t = DEFAULT_NO_GUESS_MIME_TYPE, help_heading = "Advanced")]
+    #[arg(long, default_value_t = DEFAULT_NO_GUESS_MIME_TYPE, help_heading = "Advanced")]
     pub no_guess_mime_type: bool,
 
     /// Put last modified of the source to metadata.
-    #[arg(long, env, default_value_t = DEFAULT_PUT_LAST_MODIFIED_METADATA, help_heading = "Advanced")]
+    #[arg(long, default_value_t = DEFAULT_PUT_LAST_MODIFIED_METADATA, help_heading = "Advanced")]
     pub put_last_modified_metadata: bool,
 
-    #[arg(long, env, value_name = "SHELL", value_parser = clap_complete::shells::Shell::from_str, help_heading = "Advanced",
+    #[arg(long, value_name = "SHELL", value_parser = clap_complete::shells::Shell::from_str, help_heading = "Advanced",
     long_help=r#"Generate a auto completions script.
 Valid choices: bash, fish, zsh, powershell, elvish."#)]
     pub auto_complete_shell: Option<clap_complete::shells::Shell>,
 
     /// Disable stalled stream protection.
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_STALLED_STREAM_PROTECTION, help_heading = "Advanced")]
+    #[arg(long, default_value_t = DEFAULT_DISABLE_STALLED_STREAM_PROTECTION, help_heading = "Advanced")]
     pub disable_stalled_stream_protection: bool,
 
     /// Disable payload signing for object uploads.
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_PAYLOAD_SIGNING, help_heading = "Advanced")]
+    #[arg(long, default_value_t = DEFAULT_DISABLE_PAYLOAD_SIGNING, help_heading = "Advanced")]
     pub disable_payload_signing: bool,
 
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_CONTENT_MD5_HEADER, help_heading = "Advanced",
+    #[arg(long, default_value_t = DEFAULT_DISABLE_CONTENT_MD5_HEADER, help_heading = "Advanced",
     long_help=r#"Disable Content-MD5 header for object uploads. It disables the ETag verification for the uploaded object.
 "#)]
     pub disable_content_md5_header: bool,
 
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_EXPRESS_ONE_ZONE_ADDITIONAL_CHECKSUM, help_heading = "Advanced",
+    #[arg(long, default_value_t = DEFAULT_DISABLE_EXPRESS_ONE_ZONE_ADDITIONAL_CHECKSUM, help_heading = "Advanced",
     long_help=r#"Disable default additional checksum verification in Express One Zone storage class.
  "#)]
     pub disable_express_one_zone_additional_checksum: bool,

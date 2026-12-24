@@ -18,10 +18,7 @@ pub struct PutBucketReplicationArgs {
 
     /// Path to a file containing the replication-configuration JSON
     /// (AWS-CLI shape, top-level `Role` + `Rules`), or `-` to read from stdin.
-    #[arg(
-        env = "REPLICATION_CONFIGURATION",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub replication_configuration: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

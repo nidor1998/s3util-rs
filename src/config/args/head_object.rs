@@ -2,6 +2,7 @@ use crate::config::args::common_client::CommonClientArgs;
 use crate::config::args::value_parser::storage_path;
 use crate::types::StoragePath;
 use clap::Parser;
+use clap::builder::NonEmptyStringValueParser;
 
 const TARGET_NOT_S3: &str = "head-object target must be s3://<BUCKET>/<KEY>\n";
 const TARGET_KEY_EMPTY: &str = "head-object target must include a key (s3://<BUCKET>/<KEY>)\n";
@@ -16,23 +17,23 @@ pub struct HeadObjectArgs {
     pub target: Option<String>,
 
     /// Version ID of the source object
-    #[arg(long, env, help_heading = "Object Options")]
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), help_heading = "Object Options")]
     pub source_version_id: Option<String>,
 
     /// Request the additional checksum from S3 (sets ChecksumMode=ENABLED)
-    #[arg(long, env, default_value_t = false, help_heading = "Object Options")]
+    #[arg(long, default_value_t = false, help_heading = "Object Options")]
     pub enable_additional_checksum: bool,
 
     /// SSE-C algorithm used when the object was written with SSE-C (e.g. AES256)
-    #[arg(long, env, help_heading = "Object Options")]
+    #[arg(long, env, help_heading = "Encryption")]
     pub source_sse_c: Option<String>,
 
     /// Base64-encoded SSE-C key matching the one used to write the object
-    #[arg(long, env, hide_env_values = true, help_heading = "Object Options")]
+    #[arg(long, env, hide_env_values = true, help_heading = "Encryption")]
     pub source_sse_c_key: Option<String>,
 
     /// Base64-encoded MD5 of the SSE-C key
-    #[arg(long, env, hide_env_values = true, help_heading = "Object Options")]
+    #[arg(long, env, hide_env_values = true, help_heading = "Encryption")]
     pub source_sse_c_key_md5: Option<String>,
 
     #[command(flatten)]

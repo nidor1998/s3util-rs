@@ -1,11 +1,11 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, FromArgMatches};
 use clap_complete::generate;
 
 use s3util_rs::Config;
-use s3util_rs::config::args::{Cli, Commands};
+use s3util_rs::config::args::{Cli, Commands, check_removed_env_vars};
 
 mod cli;
 mod help;
@@ -35,7 +35,7 @@ fn main() -> ExitCode {
 #[allow(clippy::needless_return)]
 async fn run() -> ExitCode {
     // `std::env::args()` panics on a non-UTF-8 argument. A lossy copy is
-    // enough to spot a help request; `Cli::parse()` reads `args_os()` itself
+    // enough to spot a help request; clap reads `args_os()` itself
     // and reports an invalid argument as a normal usage error.
     let raw_args: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -53,7 +53,21 @@ async fn run() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let cli_args = Cli::parse();
+    // `Cli::parse()`, keeping the matches to know the subcommand.
+    let mut command = Cli::command();
+    let matches = command.get_matches_mut();
+    let cli_args =
+        Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.format(&mut command).exit());
+
+    // Generating a completion script does nothing else, and shell profiles may run it.
+    if let Some((name, subcommand_matches)) = matches.subcommand()
+        && !subcommand_matches.contains_id("auto_complete_shell")
+        && let Some(subcommand) = command.find_subcommand(name)
+        && let Err(error_message) = check_removed_env_vars(subcommand)
+    {
+        print_validation_error(error_message);
+        return ExitCode::from(2);
+    }
 
     match cli_args.command {
         Commands::Cp(cp_args) => {

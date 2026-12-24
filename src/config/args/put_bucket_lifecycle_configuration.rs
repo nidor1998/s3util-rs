@@ -18,10 +18,7 @@ pub struct PutBucketLifecycleConfigurationArgs {
 
     /// Path to a file containing the lifecycle-configuration JSON (AWS-CLI
     /// shape, top-level `Rules` array), or `-` to read from stdin.
-    #[arg(
-        env = "LIFECYCLE_CONFIGURATION",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub lifecycle_configuration: Option<String>,
 
     /// Bucket-level default minimum object size for transitions.
@@ -34,7 +31,6 @@ pub struct PutBucketLifecycleConfigurationArgs {
     /// resets a bucket set to `varies_by_storage_class`.
     #[arg(
         long,
-        env,
         value_parser = ["varies_by_storage_class", "all_storage_classes_128K"],
         help_heading = "General"
     )]

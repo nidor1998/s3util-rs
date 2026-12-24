@@ -2,6 +2,7 @@ use crate::config::args::common_client::CommonClientArgs;
 use crate::config::args::value_parser::storage_path;
 use crate::types::StoragePath;
 use clap::Parser;
+use clap::builder::NonEmptyStringValueParser;
 
 const TARGET_NOT_S3: &str = "put-object-annotation target must be s3://<BUCKET>/<KEY>\n";
 const TARGET_KEY_EMPTY: &str =
@@ -19,7 +20,6 @@ pub struct PutObjectAnnotationArgs {
     /// Name of the annotation to attach (1-512 bytes).
     #[arg(
         long,
-        env,
         required_unless_present = "auto_complete_shell",
         help_heading = "Object Options"
     )]
@@ -28,14 +28,13 @@ pub struct PutObjectAnnotationArgs {
     /// Path to the annotation payload file, or "-" to read from stdin.
     #[arg(
         long,
-        env,
         required_unless_present = "auto_complete_shell",
         help_heading = "Object Options"
     )]
     pub annotation_payload: Option<String>,
 
     /// Version ID of the object to attach the annotation to.
-    #[arg(long, env, help_heading = "Object Options")]
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), help_heading = "Object Options")]
     pub target_version_id: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

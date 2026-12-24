@@ -44,7 +44,6 @@ pub struct RenameArgs {
     /// Rename only if the source object ETag matches this value
     #[arg(
         long,
-        env,
         value_name = "ETAG",
         value_parser = NonEmptyStringValueParser::new(),
         conflicts_with = "source_if_none_match",
@@ -55,7 +54,6 @@ pub struct RenameArgs {
     /// Rename only if the source object ETag does not match this value
     #[arg(
         long,
-        env,
         value_name = "ETAG",
         value_parser = NonEmptyStringValueParser::new(),
         conflicts_with = "source_if_match",
@@ -66,7 +64,6 @@ pub struct RenameArgs {
     /// Rename only if the destination object ETag matches this value
     #[arg(
         long,
-        env,
         value_name = "ETAG",
         value_parser = NonEmptyStringValueParser::new(),
         conflicts_with = "target_if_none_match",
@@ -77,7 +74,6 @@ pub struct RenameArgs {
     /// Rename only if the destination object ETag does not match this value
     #[arg(
         long,
-        env,
         value_name = "ETAG",
         value_parser = NonEmptyStringValueParser::new(),
         conflicts_with = "target_if_match",
@@ -120,12 +116,14 @@ pub struct RenameArgs {
     pub verbosity: Verbosity<WarnLevel>,
 
     // === AWS Configuration ===
+    // Not read from AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE: the SDK reads them itself, with
+    // `~` expanded and a missing file treated as empty. A path given here is read as is and must exist.
     /// Location of the file that the AWS CLI uses to store configuration profiles
-    #[arg(long, env, value_name = "FILE", help_heading = "AWS Configuration")]
+    #[arg(long, value_name = "FILE", help_heading = "AWS Configuration")]
     pub aws_config_file: Option<PathBuf>,
 
     /// Location of the file that the AWS CLI uses to store access keys
-    #[arg(long, env, value_name = "FILE", help_heading = "AWS Configuration")]
+    #[arg(long, value_name = "FILE", help_heading = "AWS Configuration")]
     pub aws_shared_credentials_file: Option<PathBuf>,
 
     /// AWS CLI profile
@@ -195,9 +193,8 @@ pub struct RenameArgs {
     /// Disable stalled stream protection
     #[arg(
         long,
-        env,
         default_value_t = DEFAULT_DISABLE_STALLED_STREAM_PROTECTION,
-        help_heading = "AWS Configuration"
+        help_heading = "Advanced"
     )]
     pub disable_stalled_stream_protection: bool,
 
@@ -240,7 +237,6 @@ pub struct RenameArgs {
     // === Advanced ===
     #[arg(
         long,
-        env,
         value_name = "SHELL",
         value_parser = clap_complete::shells::Shell::from_str,
         help_heading = "Advanced",

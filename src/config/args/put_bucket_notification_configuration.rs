@@ -22,10 +22,7 @@ pub struct PutBucketNotificationConfigurationArgs {
     /// `EventBridgeConfiguration`), or `-` to read from stdin. An empty
     /// object (`{}`) removes every notification on the bucket — there is
     /// no `delete-bucket-notification-configuration` API.
-    #[arg(
-        env = "NOTIFICATION_CONFIGURATION",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub notification_configuration: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.
