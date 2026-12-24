@@ -20,10 +20,7 @@ pub struct PutBucketLoggingArgs {
     /// top-level optional `LoggingEnabled` object), or `-` to read from stdin.
     /// An empty object (`{}`) disables logging on the bucket — there is no
     /// `delete-bucket-logging` API.
-    #[arg(
-        env = "BUCKET_LOGGING_STATUS",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub bucket_logging_status: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

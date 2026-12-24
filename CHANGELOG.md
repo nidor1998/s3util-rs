@@ -5,6 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- [Breaking change] Only the options in the following sections of `--help` are now read from environment variables:
+  AWS Configuration, Source Options, Target Options, Performance, Encryption, Tracing/Logging, Retry Options and
+  Timeout Options (except `--sse`, which has not been read since v1.13.0, and `--aws-config-file` /
+  `--aws-shared-credentials-file`). A variable set for an unrelated purpose could silently change what s3util
+  transfers, verifies or deletes. Set the other options on the command line instead.
+    - s3util now exits with an error (exit code `2`) if a variable that is no longer read is set, whatever its value
+      is, even if the option is also specified on the command line. Ignoring it could silently change what s3util does
+      (e.g. `rm` without `SOURCE_VERSION_ID` deletes the current version instead of the specified one). The error lists
+      the variables to unset and the corresponding options.
+    - Each subcommand checks only the variables of its own options: `POLICY` is rejected by `put-bucket-policy`, but
+      not by `cp`. `--auto-complete-shell` skips the check.
+    - This includes the variables that have not been read since v1.13.0, which v1.13.0 ignored: `DRY_RUN`,
+      `IF_NONE_MATCH`, `CONTENT_TYPE`, `CONTENT_ENCODING`, `CONTENT_LANGUAGE`, `CONTENT_DISPOSITION`, `CACHE_CONTROL`,
+      `EXPIRES`, `METADATA`, `TAGGING`, `ACL`, `SSE`, `EXPIRES_IN`, `DAYS`, `TIER` and `POLICY`. Their names are
+      generic, so unset them for s3util (e.g. `env -u CONTENT_TYPE s3util ...`) if another tool needs them.
+    - The options in the following sections are no longer read from environment variables: General, Verification,
+      Multipart Settings, Metadata/Headers, Tagging, Versioning, Object Annotation, Object Options, Bucket Options,
+      Conditional Checks and Advanced. The configuration file arguments (e.g. `CORS_CONFIGURATION` of
+      `put-bucket-cors`) are not read either.
+    - `--disable-stalled-stream-protection` (`DISABLE_STALLED_STREAM_PROTECTION`) is no longer read by any subcommand.
+      `--help` now lists it under Advanced in every subcommand, as `cp` and `mv` did.
+    - The SSE-C options of `head-object` (e.g. `SOURCE_SSE_C_KEY`) are still read. `--help` now lists them under
+      Encryption, as `cp` and `mv` did.
+    - `RUST_LOG` and the environment variables of the AWS SDK (e.g. `AWS_PROFILE`) are not affected.
+    - `AWS_CONFIG_FILE` / `AWS_SHARED_CREDENTIALS_FILE` are no longer read into `--aws-config-file` /
+      `--aws-shared-credentials-file`. The AWS SDK still reads them, as the AWS CLI does: `~` is expanded, and a
+      missing file is ignored.
+    - For programs that use s3util-rs as a library: `Config::try_from` runs the check for `cp` and `mv`. Call the new
+      `config::args::check_removed_env_vars` for the other subcommands.
+- [Breaking change] An empty `--source-version-id` or `--target-version-id` (e.g. from an unset shell variable) is now
+  rejected with exit code `2` by every subcommand that has the option. Previously it was not reported, so `rm` or
+  `delete-object-annotation` could act on the current version instead of the intended one, and `mv` of an object onto
+  itself skipped the self-move check and deleted the only copy. Omit the option to use the current version.
+
+### Fixed
+
+- Fixed `--aws-config-file` / `--aws-shared-credentials-file` being ignored with `--source-access-key` /
+  `--target-access-key` and `--source-no-sign-request` / `--target-no-sign-request`. The endpoint URL and the other
+  settings (and, without signing, the region) were silently read from the default files (`~/.aws/config`,
+  `~/.aws/credentials`) instead. The custom files are now read with any credential, as `AWS_CONFIG_FILE` /
+  `AWS_SHARED_CREDENTIALS_FILE` are: without a profile, the profile in `AWS_PROFILE` (otherwise `default`) is used.
+  If you pass these options without a profile, check the `default` profile of the custom files before updating.
+- Fixed `mv` deleting the only copy of an object moved onto itself when the source and the target reach the same endpoint
+  by different means. The check compared only `--source-endpoint-url` / `--target-endpoint-url`, so it missed an
+  endpoint URL set in a profile. It now compares the endpoint URLs that the AWS SDK resolves (including `endpoint_url`
+  in the profile), ignores differences such as a trailing slash, and treats all endpoints of an AWS partition (e.g.
+  `aws`, `aws-cn` or `aws-us-gov`) as the same service. Conversely, `mv` between two profiles with different
+  `endpoint_url`, or between two AWS partitions, is no longer rejected when the bucket and key names are the same.
+
 ## [1.13.0] - 2026-12-21
 
 ### Added

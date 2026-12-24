@@ -19,10 +19,7 @@ pub struct PutPublicAccessBlockArgs {
     /// Path to a file containing the public-access-block-configuration
     /// JSON (AWS-CLI shape, top-level four boolean fields), or `-` to read
     /// from stdin.
-    #[arg(
-        env = "PUBLIC_ACCESS_BLOCK_CONFIGURATION",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub public_access_block_configuration: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

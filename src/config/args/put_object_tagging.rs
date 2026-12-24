@@ -3,6 +3,7 @@ use crate::config::args::value_parser::storage_path;
 use crate::config::args::value_parser::tagging::parse_tagging;
 use crate::types::StoragePath;
 use clap::Parser;
+use clap::builder::NonEmptyStringValueParser;
 
 const TARGET_NOT_S3: &str = "put-object-tagging target must be s3://<BUCKET>/<KEY>\n";
 const TARGET_KEY_EMPTY: &str =
@@ -22,7 +23,7 @@ pub struct PutObjectTaggingArgs {
     pub tagging: Option<String>,
 
     /// Version ID of the source object
-    #[arg(long, env, help_heading = "Object Options")]
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), help_heading = "Object Options")]
     pub source_version_id: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

@@ -2,6 +2,7 @@ use crate::config::args::common_client::CommonClientArgs;
 use crate::config::args::value_parser::storage_path;
 use crate::types::StoragePath;
 use clap::Parser;
+use clap::builder::NonEmptyStringValueParser;
 
 const TARGET_NOT_S3: &str = "rm target must be s3://<BUCKET>/<KEY>\n";
 const TARGET_KEY_EMPTY: &str = "rm target must include a key (s3://<BUCKET>/<KEY>)\n";
@@ -16,7 +17,7 @@ pub struct RmArgs {
     pub target: Option<String>,
 
     /// Version ID of the object version to delete
-    #[arg(long, env, help_heading = "Object Options")]
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), help_heading = "Object Options")]
     pub source_version_id: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

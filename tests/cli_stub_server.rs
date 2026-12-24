@@ -26,7 +26,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 /// Canned HTTP response served for every request the stub receives.
@@ -783,4 +783,160 @@ fn create_bucket_without_tagging_does_not_probe() {
 
     assert_eq!(code, Some(0), "stderr: {stderr}");
     assert!(stderr.contains("Bucket created."), "stderr: {stderr}");
+}
+
+// ---------------------------------------------------------------------------
+// mv onto itself: mv is copy-then-delete, so on an unversioned bucket the
+// delete destroys the only copy. The guard has to compare the endpoints the
+// SDK resolves, as `endpoint_url` can also come from the AWS config file.
+// ---------------------------------------------------------------------------
+
+/// Start a stub that serves a 5-byte object and records the method of each
+/// request, so a test can assert that nothing was transferred or deleted.
+fn spawn_object_stub() -> (String, Arc<Mutex<Vec<String>>>) {
+    let methods = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&methods);
+    let addr = spawn_stub_with(move |method| {
+        recorded.lock().unwrap().push(method.to_string());
+        let headers = vec![
+            ("etag", "\"5d41402abc4b2a76b9719d911017c592\"".to_string()),
+            ("last-modified", "Wed, 01 Jan 2025 00:00:00 GMT".to_string()),
+        ];
+        match method {
+            "GET" | "HEAD" => StubResponse {
+                status: 200,
+                headers,
+                body: b"hello".to_vec(),
+            },
+            "PUT" => StubResponse {
+                status: 200,
+                headers,
+                body: Vec::new(),
+            },
+            _ => StubResponse {
+                status: 204,
+                headers: vec![],
+                body: Vec::new(),
+            },
+        }
+    });
+    (addr, methods)
+}
+
+/// Run `mv s3://b/k s3://b/k` with `config` as the AWS config file. Tagging is
+/// disabled as the stub does not implement it.
+fn run_self_move(config: &str, args: &[&str]) -> (Option<i32>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config");
+    let credentials_file = dir.path().join("credentials");
+    std::fs::write(&config_file, config).unwrap();
+    std::fs::write(
+        &credentials_file,
+        "[default]\naws_access_key_id = a\naws_secret_access_key = b\n\
+         [src]\naws_access_key_id = a\naws_secret_access_key = b\n\
+         [dst]\naws_access_key_id = a\naws_secret_access_key = b\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_s3util"))
+        .env_remove("AWS_PROFILE")
+        .env_remove("AWS_ENDPOINT_URL")
+        .env_remove("AWS_ENDPOINT_URL_S3")
+        .args(["mv", "s3://b/k", "s3://b/k", "--disable-tagging"])
+        .args(["--source-region", "us-east-1"])
+        .args(["--target-region", "us-east-1"])
+        .args(["--source-force-path-style", "--target-force-path-style"])
+        .args(["--aws-max-attempts", "1"])
+        .arg("--aws-config-file")
+        .arg(&config_file)
+        .arg("--aws-shared-credentials-file")
+        .arg(&credentials_file)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("failed to spawn s3util binary");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    )
+}
+
+fn assert_self_move_rejected((code, stderr): (Option<i32>, String), methods: &Mutex<Vec<String>>) {
+    assert_eq!(
+        *methods.lock().unwrap(),
+        Vec::<String>::new(),
+        "no request must be sent; stderr: {stderr}"
+    );
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("onto itself"), "stderr: {stderr}");
+}
+
+#[test]
+fn self_move_with_access_keys_and_endpoint_from_config_file_is_rejected() {
+    let (addr, methods) = spawn_object_stub();
+    let endpoint = format!("http://{addr}");
+    let result = run_self_move(
+        &format!("[default]\nendpoint_url = {endpoint}\n"),
+        &[
+            "--source-access-key",
+            "a",
+            "--source-secret-access-key",
+            "b",
+            "--target-access-key",
+            "a",
+            "--target-secret-access-key",
+            "b",
+            "--target-endpoint-url",
+            &endpoint,
+        ],
+    );
+    assert_self_move_rejected(result, &methods);
+}
+
+#[test]
+fn self_move_with_profile_and_endpoint_from_config_file_is_rejected() {
+    let (addr, methods) = spawn_object_stub();
+    let endpoint = format!("http://{addr}");
+    let result = run_self_move(
+        &format!("[profile src]\nendpoint_url = {endpoint}\n[profile dst]\n"),
+        &[
+            "--source-profile",
+            "src",
+            "--target-profile",
+            "dst",
+            "--target-endpoint-url",
+            &endpoint,
+        ],
+    );
+    assert_self_move_rejected(result, &methods);
+}
+
+#[test]
+fn same_names_on_different_profile_endpoints_are_moved() {
+    let (source_addr, source_methods) = spawn_object_stub();
+    let (target_addr, target_methods) = spawn_object_stub();
+    let (code, stderr) = run_self_move(
+        &format!(
+            "[profile src]\nendpoint_url = http://{source_addr}\n\
+             [profile dst]\nendpoint_url = http://{target_addr}\n"
+        ),
+        &["--source-profile", "src", "--target-profile", "dst"],
+    );
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(source_methods.lock().unwrap().contains(&"DELETE".into()));
+    let target_methods = target_methods.lock().unwrap();
+    assert!(target_methods.contains(&"PUT".into()));
+    assert!(!target_methods.contains(&"DELETE".into()));
+}
+
+/// Rejected while parsing the arguments, before the self-move check.
+#[test]
+fn self_move_with_empty_version_id_is_rejected() {
+    let (addr, methods) = spawn_object_stub();
+    let (code, stderr) = run_self_move(
+        &format!("[default]\nendpoint_url = http://{addr}\n"),
+        &["--source-version-id", ""],
+    );
+    assert_eq!(*methods.lock().unwrap(), Vec::<String>::new());
+    assert_eq!(code, Some(2), "stderr: {stderr}");
 }

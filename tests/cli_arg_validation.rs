@@ -406,3 +406,75 @@ fn s3_path_with_query_or_fragment_after_bucket_rejected_by_every_path_command() 
         );
     }
 }
+
+/// Run each command with an empty `option` and assert that clap rejects it.
+fn assert_empty_version_id_rejected(option: &str, invocations: &[&[&str]]) {
+    for args in invocations {
+        // A closed local port, so that a command that accepts the value cannot
+        // reach AWS.
+        let output = s3util()
+            .env("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
+            .env("AWS_ACCESS_KEY_ID", "dummy")
+            .env("AWS_SECRET_ACCESS_KEY", "dummy")
+            .env("AWS_REGION", "us-east-1")
+            .env_remove("AWS_PROFILE")
+            .env_remove("AWS_ENDPOINT_URL_S3")
+            .args(*args)
+            .args([option, "", "--aws-max-attempts", "1"])
+            .stdin(Stdio::null())
+            .output()
+            .expect("failed to spawn s3util binary");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("a value is required for '{option}")),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn empty_source_version_id_is_rejected_by_every_command() {
+    // An empty value (e.g. an unset shell variable) must not be ignored: `rm`
+    // would delete the current version instead of the intended one.
+    assert_empty_version_id_rejected(
+        "--source-version-id",
+        &[
+            &["cp", "s3://bucket/key", "s3://bucket/key2"],
+            &["mv", "s3://bucket/key", "s3://bucket/key2"],
+            &["rm", "s3://bucket/key"],
+            &["head-object", "s3://bucket/key"],
+            &["get-object-tagging", "s3://bucket/key"],
+            &["put-object-tagging", "s3://bucket/key", "--tagging", "a=b"],
+            &["delete-object-tagging", "s3://bucket/key"],
+            &["restore-object", "s3://bucket/key", "--days", "1"],
+        ],
+    );
+}
+
+#[test]
+fn empty_target_version_id_is_rejected_by_every_command() {
+    let object = "s3://bucket/key";
+    assert_empty_version_id_rejected(
+        "--target-version-id",
+        &[
+            &[
+                "get-object-annotation",
+                object,
+                "--annotation-name",
+                "n",
+                "-",
+            ],
+            &[
+                "put-object-annotation",
+                object,
+                "--annotation-name",
+                "n",
+                "--annotation-payload",
+                "test_data/5byte.dat",
+            ],
+            &["delete-object-annotation", object, "--annotation-name", "n"],
+            &["list-object-annotations", object],
+        ],
+    );
+}

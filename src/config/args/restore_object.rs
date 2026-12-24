@@ -1,5 +1,6 @@
 use aws_sdk_s3::types::Tier;
 use clap::Parser;
+use clap::builder::NonEmptyStringValueParser;
 
 use crate::config::args::common_client::CommonClientArgs;
 use crate::config::args::value_parser::storage_path;
@@ -36,7 +37,7 @@ pub struct RestoreObjectArgs {
     pub tier: Option<Tier>,
 
     /// Version ID of the source object
-    #[arg(long, env, help_heading = "Object Options")]
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), help_heading = "Object Options")]
     pub source_version_id: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.

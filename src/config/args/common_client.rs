@@ -44,11 +44,11 @@ pub struct CommonClientArgs {
 
     // === AWS Configuration ===
     /// Location of the file that the AWS CLI uses to store configuration profiles
-    #[arg(long, env, value_name = "FILE", help_heading = "AWS Configuration")]
+    #[arg(long, value_name = "FILE", help_heading = "AWS Configuration")]
     pub aws_config_file: Option<PathBuf>,
 
     /// Location of the file that the AWS CLI uses to store access keys
-    #[arg(long, env, value_name = "FILE", help_heading = "AWS Configuration")]
+    #[arg(long, value_name = "FILE", help_heading = "AWS Configuration")]
     pub aws_shared_credentials_file: Option<PathBuf>,
 
     /// Target AWS CLI profile
@@ -104,7 +104,7 @@ pub struct CommonClientArgs {
     pub target_no_sign_request: bool,
 
     /// Disable stalled stream protection
-    #[arg(long, env, default_value_t = DEFAULT_DISABLE_STALLED_STREAM_PROTECTION, help_heading = "AWS Configuration")]
+    #[arg(long, default_value_t = DEFAULT_DISABLE_STALLED_STREAM_PROTECTION, help_heading = "Advanced")]
     pub disable_stalled_stream_protection: bool,
 
     // === Retry Options ===
@@ -136,7 +136,6 @@ pub struct CommonClientArgs {
     // === Advanced ===
     #[arg(
         long,
-        env,
         value_name = "SHELL",
         value_parser = clap_complete::shells::Shell::from_str,
         help_heading = "Advanced",

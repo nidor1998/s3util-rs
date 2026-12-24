@@ -1,8 +1,9 @@
 use crate::config::Config;
+use crate::config::args::check_removed_env_vars;
 use crate::config::args::common::CommonTransferArgs;
 use crate::config::args::value_parser::storage_path;
 use crate::types::StoragePath;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 const STDIO_NOT_SUPPORTED: &str = "stdin/stdout (-) is not supported by mv\n";
 
@@ -18,7 +19,7 @@ pub struct MvArgs {
     pub common: CommonTransferArgs,
 
     /// Treat ETag/checksum verify warnings as success: delete source and exit 0.
-    #[arg(long, env, default_value_t = false, help_heading = "Verification")]
+    #[arg(long, default_value_t = false, help_heading = "Verification")]
     pub no_fail_on_verify_error: bool,
 }
 
@@ -69,6 +70,10 @@ impl TryFrom<MvArgs> for Config {
     type Error = String;
 
     fn try_from(value: MvArgs) -> Result<Self, Self::Error> {
+        // Generating a completion script transfers nothing, and shell profiles may run it.
+        if value.auto_complete_shell().is_none() {
+            check_removed_env_vars(&MvArgs::command())?;
+        }
         value.validate_storage_config()?;
         let no_fail_on_verify_error = value.no_fail_on_verify_error;
         let mut config = crate::config::args::common::build_config_from_common(

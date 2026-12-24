@@ -18,7 +18,7 @@ pub struct GetBucketPolicyArgs {
 
     /// Print only the policy itself (pretty-printed JSON), not the
     /// `{"Policy": "<escaped JSON>"}` wrapper that AWS CLI emits.
-    #[arg(long, env, default_value_t = false, help_heading = "Bucket Options")]
+    #[arg(long, default_value_t = false, help_heading = "Bucket Options")]
     pub policy_only: bool,
 
     #[command(flatten)]

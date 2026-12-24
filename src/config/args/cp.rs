@@ -1,7 +1,8 @@
 use crate::config::Config;
+use crate::config::args::check_removed_env_vars;
 use crate::config::args::common::{self, CommonTransferArgs};
 use crate::config::args::value_parser::storage_path;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 const BOTH_STDIO_SPECIFIED: &str = "source and target cannot both be stdin/stdout (-)\n";
 const STDIO_INCOMPATIBLE_WITH_SERVER_SIDE_COPY: &str =
@@ -25,7 +26,6 @@ pub struct CpArgs {
     /// Skip the copy if the target already exists.
     #[arg(
         long,
-        env,
         default_value_t = false,
         help_heading = "Advanced",
         long_help = r#"Skip the copy if the target already exists.
@@ -107,6 +107,10 @@ impl TryFrom<CpArgs> for Config {
     type Error = String;
 
     fn try_from(value: CpArgs) -> Result<Self, Self::Error> {
+        // Generating a completion script transfers nothing, and shell profiles may run it.
+        if value.auto_complete_shell().is_none() {
+            check_removed_env_vars(&CpArgs::command())?;
+        }
         value.validate_storage_config()?;
         let skip_existing = value.skip_existing;
         let mut config = crate::config::args::common::build_config_from_common(

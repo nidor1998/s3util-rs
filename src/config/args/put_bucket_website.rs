@@ -19,10 +19,7 @@ pub struct PutBucketWebsiteArgs {
     /// Path to a file containing the website-configuration JSON (AWS-CLI shape,
     /// flat top-level with `IndexDocument`, `ErrorDocument`,
     /// `RedirectAllRequestsTo`, `RoutingRules`), or `-` to read from stdin.
-    #[arg(
-        env = "WEBSITE_CONFIGURATION",
-        required_unless_present = "auto_complete_shell"
-    )]
+    #[arg(required_unless_present = "auto_complete_shell")]
     pub website_configuration: Option<String>,
 
     /// Show what would happen without performing any S3 mutating operation.
