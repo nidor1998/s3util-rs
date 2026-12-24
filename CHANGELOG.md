@@ -5,7 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.14.0] - 2026-12-25
+
+### Fixed
+
+- Fixed `--aws-config-file` / `--aws-shared-credentials-file` being ignored with `--source-access-key` /
+  `--target-access-key` and `--source-no-sign-request` / `--target-no-sign-request`. The endpoint URL and the other
+  settings (and, without signing, the region) were silently read from the default files (`~/.aws/config`,
+  `~/.aws/credentials`) instead. The custom files are now read with any credential, as `AWS_CONFIG_FILE` /
+  `AWS_SHARED_CREDENTIALS_FILE` are: without a profile, the profile in `AWS_PROFILE` (otherwise `default`) is used.
+  If you pass these options without a profile, check the `default` profile of the custom files before updating.
+- Fixed `mv` deleting the only copy of an object moved onto itself when the source and the target reach the same endpoint
+  by different means. The check compared only `--source-endpoint-url` / `--target-endpoint-url`, so it missed an
+  endpoint URL set in a profile. It now compares the endpoint URLs that the AWS SDK resolves (including `endpoint_url`
+  in the profile), ignores differences such as a trailing slash, and treats all endpoints of an AWS partition (e.g.
+  `aws`, `aws-cn` or `aws-us-gov`) as the same service. Conversely, `mv` between two profiles with different
+  `endpoint_url`, or between two AWS partitions, is no longer rejected when the bucket and key names are the same.
 
 ### Changed
 
@@ -43,21 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected with exit code `2` by every subcommand that has the option. Previously it was not reported, so `rm` or
   `delete-object-annotation` could act on the current version instead of the intended one, and `mv` of an object onto
   itself skipped the self-move check and deleted the only copy. Omit the option to use the current version.
-
-### Fixed
-
-- Fixed `--aws-config-file` / `--aws-shared-credentials-file` being ignored with `--source-access-key` /
-  `--target-access-key` and `--source-no-sign-request` / `--target-no-sign-request`. The endpoint URL and the other
-  settings (and, without signing, the region) were silently read from the default files (`~/.aws/config`,
-  `~/.aws/credentials`) instead. The custom files are now read with any credential, as `AWS_CONFIG_FILE` /
-  `AWS_SHARED_CREDENTIALS_FILE` are: without a profile, the profile in `AWS_PROFILE` (otherwise `default`) is used.
-  If you pass these options without a profile, check the `default` profile of the custom files before updating.
-- Fixed `mv` deleting the only copy of an object moved onto itself when the source and the target reach the same endpoint
-  by different means. The check compared only `--source-endpoint-url` / `--target-endpoint-url`, so it missed an
-  endpoint URL set in a profile. It now compares the endpoint URLs that the AWS SDK resolves (including `endpoint_url`
-  in the profile), ignores differences such as a trailing slash, and treats all endpoints of an AWS partition (e.g.
-  `aws`, `aws-cn` or `aws-us-gov`) as the same service. Conversely, `mv` between two profiles with different
-  `endpoint_url`, or between two AWS partitions, is no longer rejected when the bucket and key names are the same.
+- Updated dependencies
 
 ## [1.13.0] - 2026-12-21
 
