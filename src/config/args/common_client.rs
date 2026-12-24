@@ -43,6 +43,8 @@ pub struct CommonClientArgs {
     pub verbosity: Verbosity<WarnLevel>,
 
     // === AWS Configuration ===
+    // Not read from AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE: the SDK reads them itself, with
+    // `~` expanded and a missing file treated as empty. A path given here is read as is and must exist.
     /// Location of the file that the AWS CLI uses to store configuration profiles
     #[arg(long, value_name = "FILE", help_heading = "AWS Configuration")]
     pub aws_config_file: Option<PathBuf>,

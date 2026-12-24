@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - `RUST_LOG` and the environment variables of the AWS SDK (e.g. `AWS_PROFILE`) are not affected.
     - `AWS_CONFIG_FILE` / `AWS_SHARED_CREDENTIALS_FILE` are no longer read into `--aws-config-file` /
       `--aws-shared-credentials-file`. The AWS SDK still reads them, as the AWS CLI does: `~` is expanded, and a
-      missing file is ignored.
+      missing file is ignored. Before, s3util read the path as is, and failed if the file did not exist and the
+      credentials were read from a profile (`--source-profile` / `--target-profile`, or the default one).
     - For programs that use s3util-rs as a library: `Config::try_from` runs the check for `cp` and `mv`. Call the new
       `config::args::check_removed_env_vars` for the other subcommands.
 - [Breaking change] An empty `--source-version-id` or `--target-version-id` (e.g. from an unset shell variable) is now
