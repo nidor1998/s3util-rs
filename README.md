@@ -1180,54 +1180,54 @@ Results with deliberately damaged data (*observed*). The simulated server is a c
 <details>
 <summary>Click to expand the full assessment</summary>
 
-**`s3util mv` can delete a file it never copied if another process replaces the source after it has been read but before it is deleted.** In a local test, a simulated S3 server received the original file. Before confirming the upload, the test put a different file at the same location. [`mv`](src/bin/s3util/cli/mv.rs#L139) then [deleted the replacement by name](src/storage/local/mod.rs#L1175) and exited with code 0. The replacement's contents never reached the server.
+**`s3util mv` can delete data it never copied.** A move copies the data first and deletes the source in a separate step. In two local tests, the source changed during the move, before deletion. The destination held the original contents, the replacement was gone, and the command reported success (exit code 0).
 
-#### What was checked
+#### What the review covered
 
-On 2026-12-22, I ran static analysis on all 297 tracked Rust files at revision `a55d14e` (173 under `src/`, 123 under `tests/` and `build.rs`). I traced all 52 commands from the command line to their handlers and checked transfer and deletion behavior with disposable files. The [manifest](Cargo.toml) builds `s3util` 1.13.0. The findings apply to this component only.
+The review of `s3util` 1.14.0 at `45c5796` included all 299 tracked Rust files — 174 under `src/`, 124 under `tests/` and `build.rs`. It combined automated analysis of the full source with tracing all 52 commands from argument handling to their operations, including the five transfer directions, verification, cancellation and deletion.
 
-On macOS outside the sandbox, `cargo test --all-features --locked --offline` reported **2,463 passed, 0 failed, 0 ignored**. Clippy passed for all targets with all features and `e2e_test` enabled. This included checking the [end-to-end test code](tests/README.md). I did not rerun those tests against AWS.
+On macOS with Apple silicon, `cargo test --all-features --locked --offline --quiet --no-fail-fast` reported **2,496 passed, 0 failed** (1,796 library, 166 binary and 534 CLI integration tests). The run used dummy credentials and local endpoints. Some tests return early with those settings. All 40 tests in the configuration and client builder groups also passed with the overrides removed. Clippy checked all targets with and without `e2e_test` enabled. This review did not run the live AWS tests. The [move test for denied deletion](tests/e2e_mv.rs#L659-L674) is marked as ignored even when E2E tests are enabled.
 
-#### Combined unit and end-to-end coverage
+#### What the coverage numbers measure
 
-The supplied `lcov.info` contains 168 source file records. Summing the per-file summaries gives the following rates.
+The supplied `lcov.info` combines unit and end-to-end coverage for 169 of the 174 files under `src/`. It includes test code in those files. It provides no separate rates by suite, branch coverage or test pass counts.
 
-| Measure | Covered | Total | Coverage |
-| --- | ---: | ---: | ---: |
-| Lines (`LH/LF`) | 44,047 | 44,680 | 98.58% |
-| Functions (`FNH/FNF`) | 4,511 | 4,639 | 97.24% |
+| Counted across all files | Lines hit / total | Functions hit / total |
+| --- | ---: | ---: |
+| Sum of LCOV summaries (`LH/LF`, `FNH/FNF`) | 44,435 / 45,224 (98.26%) | 4,544 / 4,699 (96.70%) |
+| Individual records with positive counts (`DA`, `FNDA`) | 42,119 / 42,631 (98.80%) | 5,545 / 6,798 (81.57%) |
 
-The individual entries differ from the summaries. They record hits for 41,802 of 42,145 line entries (`DA`) and 5,611 of 6,707 function entries (`FNDA`). The report includes test code inside `src/` and provides neither separate rates for each suite nor branch coverage. It records no hits on [one cancellation return during multipart upload](src/storage/s3/upload_manager.rs#L1122). Coverage measures which code ran. It cannot tell us how often transfers succeed.
+The two methods give different totals. For example, [`run_cp`](src/bin/s3util/cli/cp.rs#L10) has several function entries at line 10, some with zero hits and others with 86. Coverage shows which code ran. It cannot establish whether tests checked the resulting data.
 
-#### How the rating was calculated
+#### Ten checks of data protection
 
-I selected ten checks and awarded one point for each stated outcome that the tool achieved. Eight checks used a local server with a 16-byte file. The other two used the repository's simulated S3 tests for interruption and bucket tagging. An ETag is a value the tool can sometimes use to verify file contents.
+These checks used the compiled CLI, temporary files and a local server simulating S3. Each safeguard that held earned one point. The server recorded requests and controlled the timing of replacements and errors.
 
-| Check | Observed result | Points |
+| Safeguard | Observed result | Point |
 | --- | --- | ---: |
-| [Download](src/storage/local/mod.rs#L376) a file with a matching ETag | The saved bytes matched the original. | 1 |
-| Preserve the old file if the download ends early | The old file remained intact. Exit code 1. | 1 |
-| Preserve the old file if the downloaded data fails the ETag check | The new file replaced the old one. Exit code 3 warned of the mismatch. | 0 |
-| Keep the local source if the server refuses an upload during `mv` | The source remained intact. Exit code 1. | 1 |
-| Keep the local source if the server returns a [mismatched upload ETag](src/storage/s3/upload_manager.rs#L1039) during `mv` | The source remained intact. Exit code 1. | 1 |
-| Protect a replacement file during `mv` | The replacement was deleted. Exit code 0. | 0 |
-| Keep the source when [Ctrl+C interrupts an S3-to-S3 move](tests/cli_sigint_exit_code.rs#L498) during copying | The server received no delete request. Exit code 130. | 1 |
-| Ask S3 to prevent overwriting an object at upload time with [`cp --skip-existing`](src/bin/s3util/cli/cp.rs#L10) | The tool checked first, then sent an unconditional write. Another writer could create the object between those requests. | 0 |
-| Ask S3 to prevent overwriting an object at upload time with [`cp --if-none-match`](src/transfer/local_to_s3.rs#L128) | The upload request included `If-None-Match: *`. | 1 |
-| [Avoid retagging an existing bucket](tests/cli_stub_server.rs#L717) with `create-bucket --tagging` | The command stopped when the server reported that the bucket existed. Exit code 1. | 1 |
+| Preserve a local source when upload fails | The server rejected the upload. [`mv`](src/bin/s3util/cli/mv.rs#L225-L252) exited 1 and kept the file. | 1 |
+| Request deletion of the version read | When the server reported version `V1`, the [read](src/transfer/s3_to_local.rs#L49-L108) and [delete](src/storage/s3/mod.rs#L538-L557) requests both specified `V1`. | 1 |
+| Keep the source after a verification warning | When the downloaded file did not match the server’s ETag, [`mv`](src/bin/s3util/cli/mv.rs#L240-L249) exited 1 without requesting deletion. | 1 |
+| Respect a request to avoid overwriting an S3 object | [`cp --if-none-match`](src/storage/s3/upload_manager.rs#L2498-L2522) sent `If-None-Match: *`. The server rejected the write and the old object remained. | 1 |
+| Request cleanup when a multipart upload fails | After the server rejected completion of a two-part upload from standard input, the CLI [requested an abort](src/storage/s3/upload_manager.rs#L1568-L1590) and exited 1. The supplied report records zero hits on lines 1587–1588. | 1 |
+| Preview deletion without deleting | [`rm --dry-run`](src/bin/s3util/cli/rm.rs#L19-L36) exited 0 and sent no request. | 1 |
+| Preserve an existing download after an ETag warning | [`cp`](src/bin/s3util/cli/cp.rs#L26-L37) exited 3. It [flagged the mismatch](src/storage/local/mod.rs#L243-L252) but still [replaced the old file](src/storage/local/mod.rs#L468-L490). | 0 |
+| Preserve a replacement local file | The test replaced the local file after the server received the original bytes but before it acknowledged the upload. `mv` [removed the file by name](src/storage/local/mod.rs#L1175-L1186) and exited 0. | 0 |
+| Preserve a replacement object without a version ID | The server selected the old data for download, then stored a replacement under the same key. `mv` [sent an unconditional delete](src/storage/s3/mod.rs#L538-L557), removed the replacement and exited 0. | 0 |
+| Prevent a move onto the same object through two server names | The [self-move check](src/bin/s3util/cli/mv.rs#L44-L138) blocked identical endpoints. Using `localhost` and `127.0.0.1` for the same server and port, `mv --disable-tagging` wrote and then deleted the same unversioned object. It exited 0. | 0 |
 
-#### Other limits
+#### Other limits that affect the result
 
-- [Downloads](src/storage/local/mod.rs#L339) use a temporary file. When a checksum for the entire file fails to match, the tool stops before replacing the destination. A mismatch in a checksum assembled from separate parts can instead produce a warning and leave the new file in place.
-- [Moves](src/bin/s3util/cli/mv.rs#L93) normally stop before deletion on a copy error or verification warning. `--no-fail-on-verify-error` permits deletion after a warning. Without a version ID, [S3 deletion](src/storage/s3/mod.rs#L538) targets the object by bucket and key alone.
-- [Multipart uploads](src/storage/s3/upload_manager.rs#L913) can finish on the server before the final integrity check fails. An error can therefore leave a destination object in place. When [streaming to another program](src/transfer/s3_to_stdio.rs#L272), bytes can reach that program before verification finishes.
-- [`put-public-access-block`](src/input/json.rs#L911) sends `false` for each omitted setting. With only `BlockPublicAcls` set to `true`, the local server received `false` for the other three settings.
+- **Verification depends on the response.** With `--enable-additional-checksum`, a wrong SHA-256 checksum on the download caused exit 1 and left the old file intact. When only the preliminary metadata response carried that wrong checksum, the [single-part download](src/transfer/first_chunk.rs#L443-L465) succeeded with a matching ETag. For general-purpose buckets, an explicit custom endpoint [disables the default CRC64NVME upload checksum](src/config/args/common.rs#L1116-L1168).
+- **Exit code 0 has several meanings.** [`cp --skip-existing`](src/bin/s3util/cli/cp.rs#L10-L24) returned 0 for an existing local file with different contents. It made no request. With [`mv --no-fail-on-verify-error`](src/bin/s3util/cli/mv.rs#L240-L282), the command requested deletion despite the ETag warning and exited 0.
+- **Changes can be partial.** When the server refused deletion after a download, `mv` exited 1 with both copies present. [Bucket creation and tagging](src/bin/s3util/cli/create_bucket.rs#L101-L121) are also separate operations. A tagging failure leaves the bucket in place and returns 3. [Annotation synchronization](src/transfer/s3_to_s3.rs#L341-L465) can delete annotations found only at the destination.
+- **A preview checks only some inputs.** In local dry runs, [`put-public-access-block`](src/bin/s3util/cli/put_public_access_block.rs#L34-L50) rejected an unknown field. [`put-bucket-policy`](src/bin/s3util/cli/put_bucket_policy.rs#L27-L42) accepted the text `not-json` because it reads the policy without parsing it. Neither sent a request.
 
-#### Conclusion: can s7cmd be relied on?
+#### Conclusion: can s3util be relied on?
 
-**Yes for routine copies with `s3util` when you can recover the original. No for moving the only copy of important data while another program can change it.** For important files, copy first, check the destination independently, then delete the original only after confirming it has not changed.
+**Yes for routine copies when you can keep the original and check the result. No for safeguarding the only copy of important data.** If another process can change the source, use `cp` to a new destination. Check that the copy matches the version you intend to keep before deleting anything. After a warning or error, inspect both locations because the destination may already have changed.
 
-**Rating for `s3util` — 7/10.** The tool met seven of the ten criteria above. This score does not estimate the chance of data loss or rate the rest of s7cmd.
+**Safety and correctness rating — 6/10.** Six of the ten safeguards above held. In three of the four failures, the command deleted data and reported success. The score reflects the selected checks and cannot predict the probability of data loss.
 
 </details>
 
