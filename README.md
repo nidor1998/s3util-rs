@@ -1027,22 +1027,22 @@ Human engineers authored the requirements, design specifications, and the s3sync
 
 ### Quality verification (by AI self-assessment)
 
-Measurements below are taken at v1.13.0 (commit `21f2bd3` on `main`, 2026-12-22). The coverage figures are sourced from `lcov.info` (the LCOV artifact of `cargo llvm-cov`) and reflect a single combined run — `RUSTFLAGS="--cfg e2e_test" cargo llvm-cov --all-features` on the maintainer's machine, 2026-12-21 — so the unit tests, the CLI integration tests, and the live-AWS e2e suite are all included in the report. `src/` and `tests/` are unchanged between that run and the measured commit (only a README change landed in between). LCOV records line and function coverage only, so no region figure is reported.
+Measurements below are taken at v1.14.0 (commit `b883b6f` on `main`, 2026-12-25). The coverage figures are sourced from `lcov.info` (the LCOV artifact of `cargo llvm-cov`), generated on the maintainer's machine on 2026-12-25 from a build with `--cfg e2e_test`. That report does not reflect a complete e2e run: the success paths of `rm`, `rename`, `restore-object` and the object-tagging commands, which the live-AWS e2e tests exercise, have no recorded hits. The coverage figures are therefore not directly comparable with those of earlier versions. LCOV records line and function coverage only, so no region figure is reported.
 
 | Metric                         | Value                                                         |
 |--------------------------------|---------------------------------------------------------------|
-| Production code                | ~72,200 lines of Rust across 173 source files in `src/`       |
-| Unit tests (in `src/`)         | 1,954 `#[test]` / `#[tokio::test]` annotations                |
-| CLI integration tests          | 519 annotations across 63 `tests/cli_*.rs` files (no network access; run in CI) |
+| Production code                | ~73,000 lines of Rust across 174 source files in `src/`       |
+| Unit tests (in `src/`)         | 1,972 `#[test]` / `#[tokio::test]` annotations                |
+| CLI integration tests          | 534 annotations across 64 `tests/cli_*.rs` files (no network access; run in CI) |
 | E2E integration tests          | 1,386 annotations across 59 `tests/e2e_*.rs` files (gated behind `--cfg e2e_test`; run only by the maintainer against live AWS) |
-| Code coverage (llvm-cov, combined unit + CLI + e2e run) | 98.58% lines (633 / 44,680 missed), 97.24% functions (128 / 4,639 missed) |
+| Code coverage (llvm-cov, unit + CLI + incomplete e2e run) | 98.26% lines (789 / 45,224 missed), 96.70% functions (155 / 4,699 missed) |
 | Static analysis (clippy)       | 0 warnings (`cargo clippy --all-features`)                    |
 | Formatting                     | 0 diffs (`cargo fmt --all --check`)                           |
 | Supply chain (cargo-deny)      | Clean (`cargo deny -L error check`); runs per-PR in `ci.yml` and daily at 01:34 UTC in `cargo-deny.yml`; `advisories.ignore = []` |
 | Code adapted from [s3sync](https://github.com/nidor1998/s3sync) | Transfer engine (`src/transfer/`), checksum verification (`src/storage/e_tag_verify.rs`, `src/storage/additional_checksum_verify.rs`), and multipart upload manager (`src/storage/s3/upload_manager.rs`) |
 
 What these numbers do and do not show:
-- They show what the combined test run exercises — including the live-AWS e2e suite — not how the binary behaves under production load over time. CI asserts only the non-e2e build (unit and CLI tests) on every push and PR.
+- They show what the recorded test run exercises — including only part of the live-AWS e2e suite — not how the binary behaves under production load over time. CI asserts only the non-e2e build (unit and CLI tests) on every push and PR.
 - Coverage is a structural metric. A covered line can still be incorrect; an uncovered line can still be correct. Use it to size the test surface, not to certify behaviour.
 - The e2e suite covers live-AWS paths (multipart integrity, roundtrip, cancellation, exit codes, Express One Zone, public-bucket access) but runs only on the maintainer's machine; CI does not exercise it, and reproducing the coverage figures above requires AWS credentials.
 
