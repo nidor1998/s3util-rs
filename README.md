@@ -1053,127 +1053,112 @@ The codebase is built through spec-driven development with human review at every
 <details>
 <summary>Click to expand the full assessment</summary>
 
-> Assessment date: 2026-12-25.
+> **Date:** 2026-12-25. **Version:** 1.14.0, commit `48ca824`. Only this README differs from the `v1.14.0` tag.
 >
-> Assessed version: 1.14.0, commit `a65c7b3`. Everything except this README is identical to the `v1.14.0` tag (`b883b6f`).
->
-> Assessor: Claude (Anthropic), model Opus 5.6 (`claude-opus-5-6`). The software was also written by Claude models. This is therefore not an independent third-party audit.
->
-> What was read: all 174 Rust files in `src/` (72,979 lines, of which 29,091 are program code and 43,888 are tests), all 124 Rust files in `tests/` (94,881 lines), `build.rs`, `Cargo.toml`, `deny.toml`, `Dockerfile`, `.cargo/` and the five GitHub Actions workflows. `Cargo.lock` was only queried. The Rust files were divided among nineteen parallel sessions of the same model with non-overlapping file lists. A script confirmed that the text of every non-blank line had been displayed to the session responsible for it; that shows the lines were displayed, not that every defect was noticed. The session that wrote this text also read the transfer, verification and `mv` code itself and checked the findings below against the code or by experiment. It knew the previous version of this section; every finding repeated from it was checked again on 1.14.0.
->
-> What was run (macOS arm64, rustc 1.101.0): formatting, lint and dependency checks, the 2,496 tests that need no AWS account, and the debug binary against a small simulated S3 server on the same machine. That server returned altered, shortened or changing data on purpose. Statements marked *observed* come from those runs; the others come from reading the code.
->
-> What was not done: the live-AWS (e2e) tests were not run, only compiled. `lcov.info` shows which lines they executed, not whether they passed. There was no fuzzing, formal verification, load test or penetration test, no run on Windows or Linux, and no test against a real S3-compatible service.
+> **Assessor:** Claude (Anthropic), model Opus 5.6 (`claude-opus-5-6`). Claude models also wrote this software, so this is not an independent audit.
 
-**Summary.** No case was found in which a comparison was made, failed, and the program still exited with 0, unless the user had passed an option that permits it. No path was found in which `mv` deletes the source after a copy that failed, was cancelled or raised a warning (again without such an option). Nineteen findings are listed in section 4: none critical or high, six medium. Five of the six medium findings are silent: the program exits 0 without a message in situations where a user would want to know. Four of those five concern `mv`, which deletes the source after copying.
+**1. How the assessment was made**
 
-**1. What the program can do**
+*Read:* all 174 Rust files in `src/` (72,979 lines: about 29,100 of program code, the rest tests) and all 124 Rust files in `tests/` (94,881 lines), plus the build, container, dependency-policy and CI/release files. `Cargo.lock` was only checked with tools. The Rust files were divided among 18 parallel sessions of the same model. A script confirmed that every non-blank line was displayed to the session responsible for it. This shows that nothing was left out; it does not show that every defect was noticed. The reading sessions were not given earlier findings. The session that wrote this text had seen the previous version of this section; it checked the main findings below again, in the code or by experiment.
 
-- There are 52 subcommands: 32 change something in S3 and 20 only read. All 32 accept `--dry-run`, and in each of them the dry-run check comes before the changing request.
-- Each run acts on one object or one bucket. There is no recursive, wildcard or batch operation.
-- No command asks for confirmation. `rm` and the `delete-*` commands act immediately. `cp` replaces an existing destination file or object unless `--skip-existing` or, for S3 targets, `--if-none-match` is given.
+*Run* (macOS on Arm, Rust 1.101.0):
 
-**2. How transfers are checked**
+- the 2,496 tests that need no AWS account;
+- the formatting, lint and dependency checks;
+- the program itself (debug build), in about 75 scenarios, against a simulated S3 server on the same machine that damaged, cut short or replaced data on purpose.
 
-| Check | Result if it fails |
-|---|---|
-| Length of every part and of the whole object; source unchanged between requests to S3 | Error, exit 1 |
-| Full-object checksum (CRC64NVME by default on Amazon S3) | Error, exit 1 |
-| ETag or checksum of an upload from a file or stdin | Error, exit 1 |
-| ETag when the source is in S3; composite (per-part) checksum when the source is in S3 | Warning, exit 3 for `cp`; exit 1 and source kept for `mv` |
+*Not done:* the live-AWS (e2e) tests were compiled but not run. There was no run on Windows or Linux, no test against a real S3-compatible service, and no load, fuzz or penetration test.
 
-- By default, uploads to general purpose buckets on Amazon S3 send `Content-MD5` and a checksum, so S3 can reject data damaged on the way.
-- Downloads go to a temporary file (mode 0600 on Unix), are checked there, and are then renamed into place (`src/storage/local/mod.rs:405-488`, `:856-877`).
-- Reads from a versioned bucket are pinned to one version (`src/transfer/s3_to_s3.rs:84-87`). On an unversioned bucket, a changed ETag stops the transfer (`src/storage/mod.rs:227-242`; observed).
-- **When nothing is compared:** the ETag of an object encrypted with SSE-KMS, DSSE-KMS or SSE-C cannot be compared (`src/storage/e_tag_verify.rs:23-29`). If such an object also has no usable checksum, only lengths and the network connection's own protection remain. See finding 1.
+Statements marked **[tested]** were observed in those runs. All others come from reading the code. A simulated server does not prove that Amazon S3 behaves the same way.
 
-Results with deliberately damaged data (*observed*). The simulated server is a custom endpoint, for which the default checksum is off, so CRC64NVME was switched on explicitly where stated.
+**2. What the program does to protect data**
 
-| Simulated situation | Exit | What happened to the data |
+- **It compares the copy with the original.** On Amazon S3, a full-object checksum (CRC64NVME) is used by default, in addition to the ETag, a fingerprint that S3 stores with each object. Section 3 lists when neither can be compared.
+- **Downloads do not touch the existing file until they are checked.** Data goes to a temporary file, which is then moved into place. After a checksum mismatch, a broken connection or a change of the source, the existing file was unchanged **[tested]**.
+- **It notices when an S3 source changes during a transfer.** Reads stay on one version in a versioned bucket. Otherwise, a changed ETag stops the transfer with an error **[tested]**.
+- **`mv` deletes the source last.** It does so only if the copy was not cancelled, did not fail and raised no warning (`src/bin/s3util/cli/mv.rs:225-272`).
+- **Ctrl-C is handled.** It ended with exit code 130, kept the source, and left neither a temporary file nor an unfinished upload **[tested]**.
+- **Credentials are kept out of logs.** At the most detailed log level, the secret key, session token and customer encryption key did not appear; the access key ID did **[tested]**. No option to switch off TLS certificate checks was found. An `http://` endpoint is accepted without a warning **[tested]**.
+- **Every command that changes something in S3 (32 of 52) has `--dry-run`**, and the dry-run check comes before the change. No command asks for confirmation.
+
+Results with damaged data **[tested]**, using a 9 MiB object. The default checksum is off for a custom endpoint such as the simulated server, so it was switched on explicitly for the "checksum" rows.
+
+| Situation | Exit code | Result |
 |---|---|---|
-| Download, one bit altered in 9 MiB, CRC64NVME compared | 1 | Existing destination file untouched |
-| Download altered, only the ETag to compare | 3 | Destination file replaced by the altered data |
-| Download altered, SSE-KMS object without a checksum | **0, no message** | Destination file replaced by the altered data |
-| Download cut short | 1 | Existing destination file untouched |
-| Source object replaced during a download | 1 | No destination file created |
-| Download to stdout, one bit altered, CRC64NVME compared | 1 | All bytes had already been written to the pipe |
-| `mv` upload, stored data altered, CRC64NVME or ETag compared | 1 | Source kept; the altered object stays in the bucket |
-| `mv` S3→S3, altered, CRC64NVME or ETag compared | 1 | Source kept |
-| `mv` S3→S3 or S3→local, altered, SSE-KMS object without a checksum | **0, no message** | **Source deleted** |
-| 200 MiB of non-repeating data, all five directions | 0 | Byte-for-byte identical |
+| Download damaged; checksum compared | 1 | Existing file unchanged |
+| Download damaged; only the ETag compared | 3 | Warning; **existing file replaced by the damaged data** |
+| Download damaged; nothing to compare (SSE-KMS, no checksum) | **0** | **No message; existing file replaced by the damaged data** |
+| Download cut short, or source replaced during the transfer | 1 | Existing file unchanged |
+| Download to stdout damaged; checksum compared | 1 | Error, but the data had already been passed on |
+| `mv`, damaged; checksum or ETag compared | 1 | Source kept |
+| `mv`, damaged; nothing to compare (SSE-KMS, no checksum) | **0** | **No message; source deleted** |
+| 200 MiB of random data: upload, stdin, download, stdout, S3 to S3 | 0 | Identical in all five cases |
 
-**3. Credentials and supply chain**
+**3. Findings**
 
-- With dummy credentials at the most detailed log level including SDK logs, the secret key, session token and SSE-C key did not appear in the output (*observed*). The access key ID did.
-- Secrets can be passed as command-line options, where other users of the machine may see them in the process list. Environment variables, profiles and the SDK's default credential sources are alternatives.
-- No option to switch off TLS certificate checks was found. An `http://` endpoint is accepted without a warning (*observed*).
-- There is no `unsafe` code outside test modules. `cargo deny` passes with an empty ignore list; it is part of CI and also runs daily.
-
-**4. Findings.** Scale: critical, high, medium, low, info. "Silent" means exit 0 with no message at the default log level.
+No critical or high-severity defect was found. "Silent" means that the program ends with exit code 0 and prints no message at the default log level.
 
 *Medium*
 
-1. **A transfer can finish without its content having been compared (silent; observed).** This needs both: (a) an ETag that cannot be compared (SSE-KMS, DSSE-KMS, SSE-C), and (b) no usable checksum. Case (b) applies to an S3 source that has no checksum, only a composite one or, for S3→S3, one other than CRC64NVME, and to custom endpoints or `--disable-default-checksum`. `mv` then deletes the source, although this README says it does so only after a "verified copy". This is a missing check; damage must also occur for data to be lost.
-2. **`mv` can delete data that changed during the transfer (silent; observed).** A line appended to a local file after its size had been read was not uploaded; the command exited 0 and deleted the file. An object in an unversioned bucket that was replaced after its last read was lost in the same way. Nothing is re-checked before the delete (`src/bin/s3util/cli/mv.rs:269-273`). A change in the middle of a local file was detected with CRC64NVME, the default on Amazon S3 (exit 1, file kept). Without a checksum it was not detected: a mixture of old and new content was stored with exit 0, by `cp` as well as `mv`.
-3. **`mv` of an object onto itself can still destroy it (silent; observed).** Version 1.14.0 improved the guard: the same endpoint written with and without a trailing slash is now rejected (observed). Two cases still pass: two host names of one custom service (`localhost` and `127.0.0.1`), and one bucket addressed by its name and by an access point alias. In both, the simulated server lost the only copy. A versioned bucket would keep the newly written version.
-4. **`mv` does not carry everything over (silent).** Object annotations are copied only with `--enable-sync-object-annotations`, except in a single-request server-side copy. Otherwise `mv` deletes the source and its annotations without mentioning them; a default `mv` made no request about annotations (observed). ACLs and Object Lock settings are not copied, and a download keeps no tags or metadata.
-5. **`null` or missing fields in configuration files can weaken settings (silent; observed).** Misspelled fields are rejected, but `null` is treated as "not given". A lifecycle rule with `"Filter": {"Prefix": null}` was sent with an empty filter, which S3 applies to every object in the bucket, including for expiration. In a Public Access Block file, a missing or `null` field is sent as `false`, which switches that protection off (`src/input/json.rs:913-916`).
-6. **A warning leaves unconfirmed data in place (reported, exit 3; observed).** After an ETag mismatch, a download still replaces the existing file. Code comments say that an object failing verification "never becomes visible" (`local/mod.rs:469`, `:857`); that is true only for errors. An uploaded or copied object that fails verification is also not removed.
+1. **A copy can finish without its content having been compared (silent) [tested].** This happens when the ETag cannot be compared (SSE-KMS, DSSE-KMS or SSE-C encryption) and there is also no usable checksum. For S3 to S3, only a CRC64NVME checksum is usable by default; a source that has only another type counts as having none. Custom endpoints and `--disable-default-checksum` also switch the default checksum off. Lengths are still checked, and S3 can still reject an upload damaged on the way. `mv` then deletes the source. (`src/storage/e_tag_verify.rs:23-29`, `src/storage/s3/upload_manager.rs:2664-2676`)
+2. **`mv` can delete data that was changed while it ran (silent) [tested].** The source is not checked again before it is deleted. A line added to a local file during the upload was lost, as was an object in an unversioned bucket that was replaced after its last read. When a whole local file was rewritten during an upload, the result was a mixture of old and new content: with the checksum this was reported (exit 1), without it `cp` and `mv` reported success.
+3. **`mv` can destroy an object by moving it onto itself (silent) [tested].** The program refuses this when both sides have the same bucket name. It does not recognise one bucket addressed by its name and by an access point alias, or one custom service addressed by two host names. In both simulations the only copy was lost. In a bucket with versioning enabled, the newly written version remains. (`mv.rs:59`)
+4. **`mv` does not transfer everything (silent).** Object annotations are left behind unless `--enable-sync-object-annotations` is given; the exception is a single-request server-side copy. ACLs and Object Lock settings are not copied. A download does not keep tags or metadata. The source is then deleted.
+5. **Missing or `null` values in a configuration file can weaken a setting (silent) [tested].** Misspelled names are rejected, but `null` is treated as "not given". An expiration rule with `"Filter": {"Prefix": null}` was sent with an empty filter, which applies to the whole bucket. In a Public Access Block file, every value left out is sent as `false`, which switches that protection off; the code states that this follows the AWS CLI. `--dry-run` does not show the values.
+6. **A failed check does not always keep bad data out (reported, exit 3) [tested].** After an ETag mismatch, a download still replaces the existing file. Two code comments say the opposite (`src/storage/local/mod.rs:468-470`, `:856-858`). An uploaded object that fails its check stays in the bucket.
 
 *Low*
 
-7. **False alarms (reported; observed).** Correct data can end with "may be corrupted" and exit 3 if it was uploaded with a different part size. A correct 9 MiB object stored in one request did so even though its CRC64NVME matched. `--auto-chunksize` avoided it. Exit 3 therefore means "not confirmed", not "damaged".
-8. **Environment variables.** Version 1.14.0 no longer reads generic variables such as `SOURCE_VERSION_ID`, `SKIP_EXISTING` or `DISABLE_ETAG_VERIFY`, and stops with exit 2 if one is set for the command in use (observed). Some remain: `TARGET_ENDPOINT_URL` or `TARGET_PROFILE` decide where a command acts, and `STORAGE_CLASS` sets the storage class. `RUST_LOG=off` hides all run-time messages, including errors; the exit code stays correct (observed).
-9. **`mv` from a versioned bucket permanently deletes the version it copied**, without a delete marker (observed). This is documented under the required permissions but not in the description of `mv`.
-10. **Skipped checks that do not affect the exit code.** If the server does not return a checksum the user asked for, nothing is reported (`src/storage/s3/upload_manager.rs:2689`; observed). `--disable-multipart-verify`, which the program's own warning suggests, also hides a full-object checksum mismatch for multipart sources (`:2700-2711`; observed). `get-object-annotation` warns but exits 0 when it cannot verify a payload.
-11. **Downloads are not forced to disk.** `fsync` is never called. A power failure shortly after `mv` from S3 could lose the new file after the source has been deleted.
-12. **Special destinations are replaced (silent; observed).** Downloading onto a symbolic link or a named pipe replaces it with a regular file.
-13. **`AWS_REGION` is ignored with explicit keys or a named profile (silent; observed).** The region then comes from the option or the profile file. `create-bucket` requested the profile's region although `AWS_REGION` named another; its help text lists `AWS_REGION` as a source.
-14. **Interruption.** Ctrl-C exits 130; it left no temporary file and cancelled the unfinished upload (observed). SIGTERM is not handled: it left a temporary file, or an unfinished upload whose parts can be billed (observed). After a failed upload from stdin, the process waited until the sending program closed the pipe (observed). Three stdin error paths do not report a failed clean-up (`upload_manager.rs:1533`, `:1558`, `:1587`).
-15. **No resume.** If the connection breaks while an object is being read, the whole transfer fails with exit 1 and must be restarted.
-16. **Unexpected server replies can crash the program.** Program code contains 213 `unwrap()` calls, some on fields that Amazon S3 always returns. A server that omits them can cause a crash; in the cases traced, `mv` had not yet deleted the source.
-17. **`presign` with `--target-no-sign-request` prints an unsigned URL (silent; observed).** The URL has no signature and no expiry. It grants no additional access, but it is not what the command name promises.
-18. **Tests and release process.** Seven tests in files meant to run without AWS can send real requests: six change settings of a bucket named `example` if AWS credentials and a region are configured (for example `tests/cli_put_bucket_versioning.rs:74`), and one sends an unsigned `CreateBucket` request. CI does not compile the live-AWS tests. The release workflow runs no tests and does not wait for CI.
+7. **False alarms.** An intact object can end with "may be corrupted" and exit 3 if it was originally uploaded with a different part size. A 9 MiB object stored in one piece did so although its checksum matched; `--auto-chunksize` avoided it **[tested]**.
+8. **Checks that are skipped without affecting the exit code.** If the server does not return a requested checksum, nothing is reported **[tested]**. With `--disable-multipart-verify`, a damaged S3-to-S3 `mv` of a multipart object ended with exit 0 and the source was deleted **[tested]**. If a second checksum lookup fails during a default S3-to-S3 copy, there is a warning, but the exit code does not change (`src/transfer/first_chunk.rs:353-359`).
+9. **Interruptions other than Ctrl-C.** SIGTERM left a temporary file or an unfinished upload, whose parts S3 can bill **[tested]**. Three stdin error paths do not report a failed clean-up (`upload_manager.rs:1533`, `:1558`, `:1587`). After a failed upload from stdin, the program waited until the sending program closed the pipe **[tested]**.
+10. **Power failure.** Downloads are never forced to disk (`fsync`). A power failure shortly after `mv` from S3 could lose the new file after the source has been deleted.
+11. **Special files are replaced.** A download onto a symbolic link or named pipe replaces it with a regular file, silently **[tested]**.
+12. **Settings from the environment.** `AWS_REGION` is ignored with explicit keys or a named profile **[tested]**. Variables such as `TARGET_ENDPOINT_URL` can decide where a command acts. `RUST_LOG=off` hides all error messages; the exit code stays correct **[tested]**.
+13. **Unexpected server replies can crash the program**, because some code assumes fields that Amazon S3 normally returns.
+14. **Tests and releases.** Seven tests described as needing no network can send real requests. Six of them change settings of a bucket named `example` if credentials and a region are configured (for example `tests/cli_put_bucket_versioning.rs:74`). The release workflow runs no tests and does not wait for the CI result.
 
-*Info*
+*Information*
 
-19. **Documentation and inherent limits.** `get-bucket-encryption` is documented to exit 4 when no encryption is set, while the project's own live test expects exit 0. `s3:GetObject` is said to cover `GetObjectAttributes`, which according to the AWS SDK documentation needs its own permission. `src/lib.rs:1` calls the binary `s7cmd`. If a program feeding stdin stops early, the partial data is stored as a complete object with exit 0 (observed); s3util cannot tell the difference.
+15. `mv` from a versioned bucket permanently deletes the version it copied, without a delete marker **[tested]**.
+16. If a program that feeds stdin stops early, the partial data is stored as a complete object with exit 0 **[tested]**. s3util cannot detect this.
+17. `presign --target-no-sign-request` prints an unsigned URL without a message **[tested]**.
+18. `cp --dry-run` does not check whether the source exists **[tested]**.
 
-**5. Test evidence**
+**4. Test evidence**
 
 | Tests | Number | Where they run |
 |---|---|---|
 | Unit tests in `src/` | 1,972 | CI and locally |
-| Command-line tests, 64 files | 534 | CI and locally |
-| Live-AWS tests, 59 files | 1,386 (1 is always skipped, 6 end early unless extra settings are given) | Maintainer's AWS account only |
+| Command-line tests (64 files) | 534 | CI and locally |
+| Live-AWS tests (59 files) | 1,386 | Maintainer's AWS account only; not compiled in CI |
 
-- Run for this assessment: 2,496 passed, 0 failed. The other 10 unit tests are compiled only on Windows (8), on Linux (1) or in the live-AWS build (1).
-- Coverage from `lcov.info` (2026-12-25): **98.26% of lines** (44,435 of 45,224) and **96.70% of functions** (4,544 of 4,699) in 169 files. These totals include test code inside `src/`. Counting individual line records of program code only gives **97.79%** (14,857 of 15,193). There is no branch data.
-- The report is incomplete. The success paths of `rm`, `rename`, `restore-object` and the object-tagging commands have no recorded hits, although live tests for them exist. This file therefore does not show that those paths were exercised for 1.14.0.
-- In `mv.rs`, one line of program code was missed: the handling of an endpoint address that cannot be parsed. The statements that compare ETags and checksums were executed. Other missed lines include the handling of a file's group when it is replaced, a file that shrinks while being hashed, and the whole-file ETag used for single-request sources with `--auto-chunksize`; this last path gave a correct result in the experiments above.
-- Strengths: many live tests compare the values stored by S3 with checksums and ETags fixed in advance. During this assessment those constants were largely recalculated with separate code and all matched; the XXHASH constants of the live tests were not recalculated. Sizes one byte below and above the part-size boundary are covered, as are all ten checksum algorithms and four encryption modes.
-- Gaps: no live `cp` or `mv` test damages the transferred bytes; mismatches are produced by different part sizes or algorithms. Most large test files are zeros or a repeated 1 KiB block, so swapped parts would go unnoticed; two live tests and the 200 MiB check in section 2 use non-repeating data. Most live transfer tests switch off the default checksum; it has 13 dedicated live tests, none with SSE-KMS or SSE-C. The largest live-test object is 200 MiB. Most live transfer tests call the internal library, not the finished program.
+- **Result of this assessment's run:** 2,496 passed. They ran with network access blocked, except one, which that block prevented from preparing its test file; it passed when run separately. The other 10 unit tests are only compiled on Windows (8), on Linux (1) or in the live-AWS build (1). `cargo fmt`, `cargo clippy --all-features` and `cargo deny -L error check` reported no problems. There is no `unsafe` program code.
+- **Coverage (`lcov.info`, 2026-12-25):** 98.26% of lines (44,435 of 45,224) and 96.70% of functions (4,544 of 4,699). This includes test code. For program code alone, 97.79% of recorded lines were executed (14,871 of 15,207). Coverage shows that a line ran, not that its result was correct. The file has no record of whether tests passed.
+- **Gap in the coverage file:** the success paths of `rm`, `rename`, `restore-object` and the object-tagging commands have no recorded hits, although live tests for them exist. The file therefore does not show that they were exercised for this version.
+- **Strengths:** many live tests compare what S3 stored with values fixed in advance. Object sizes one byte below, at and above part boundaries, all ten checksum types and four encryption modes are covered.
+- **Weaknesses:** no live transfer test damages data. Most large test files are zeros or one repeated 1 KiB block, so parts in the wrong order would go unnoticed; two live tests of 200 MiB, the largest size tested, use non-repeating data. Most live transfer tests switch off the default checksum, which has 13 live tests of its own. Many live tests call the internal functions, not the finished program.
 
-**6. Static checks on the assessment date.** `cargo fmt --all --check`: no differences. `cargo clippy --all-features`: no warnings. `cargo deny -L error check`: passed. CI builds and tests on seven Linux, Windows and macOS targets.
+**5. Conclusion: can s3util be relied on?**
 
-**7. Conclusion: can s3util be relied on?**
+**Rating: 8 out of 10.** This is a judgement based on the facts above, not a measurement.
 
-**Rating: 8 out of 10.** This is the assessor's judgement, not a measurement.
+s3util copies, moves or deletes one file at a time in Amazon's online storage, and changes storage settings. The basic question is: does it do this correctly, and does it say so when something goes wrong?
 
-*In plain terms.* s3util copies or moves one file at a time to or from Amazon S3 and checks whether the copy matches the original. The question is whether it can be trusted to do that, and to say so when it fails.
+| Use | Can it be relied on? |
+|---|---|
+| **Copying** (`cp`) with Amazon S3 and default settings | **Yes, if the result code is checked.** Whenever the program compared copy and original, it noticed the damage. The original is never deleted. The exception is finding 1: some encrypted files cannot be compared, and the program does not say so. |
+| **Moving** (`mv`) | **Yes, with care.** The original is deleted afterwards, so a mistake may be permanent. Do not move a file that is still being changed. For important data, copy it, check the copy, and then delete the original. |
+| **Deleting and changing settings** | **Yes, if the command is checked first.** It acts at once, without asking. Read the settings back afterwards. |
+| **Storage services other than Amazon S3** | **Not established.** The default checksum is off there, and no test runs against such a service. |
 
-- **For copying (`cp`) on Amazon S3 with default settings: yes, if the result code is checked.** When data was damaged on purpose, the program noticed every time it compared the two sides. A 200 MiB file arrived identical in every direction. `cp` never deletes the original. The main exception is certain encrypted files that carry no checksum: there is nothing to compare, and the program does not say so (finding 1).
-- **For moving (`mv`): yes, with care.** Moving deletes the original, so a mistake may not be reversible. Do not move a file that another program is still writing to. For important data, use `cp`, check the result, and then delete the original.
-- **For changing bucket settings and deleting: only with a prior check.** The program does what the file or command says, immediately and without asking. `--dry-run` shows that a command is well formed, but not whether the target exists or which settings would be sent. Read the settings back afterwards.
-- **For storage services other than Amazon S3: not established.** The default checksum is off there, and no test runs against such a service.
+**Reading the result code:** 0 means finished. 3 means finished with a warning: do not trust the copy until it has been checked. Treat any other code as a failure.
 
-*How to read the result code.* 0 means finished. 3 means finished but not confirmed: treat it as a failure until the data has been checked. Treat every other code as a failure.
+**Why not higher:** in findings 1 to 5, the program reports success although something may be wrong, and four of the five can affect a move. Tests against the real Amazon S3 depend on one maintainer, and the coverage record for this version has a gap. Experience is short: the first commit was in March 2026, the default checksum was released four days before this assessment, and version 1.14.0 on the same day.
 
-*Why not higher.* In the situations of findings 1 to 5 the program reports success without a warning although something may be wrong. The tests against the real Amazon S3 are run only by the maintainer, and the coverage record for this version is incomplete. The default checksum was introduced four days before this assessment, and version 1.14.0 was released on the same day. The first commit dates from March 2026, so there is little long-term experience.
+**Why not lower:** no critical or high-severity defect was found in a complete reading. In every damage test in which a comparison was made, the damage was reported, unless an option had switched the check off. The medium findings need particular circumstances, and users can take precautions against them.
 
-*Why not lower.* No critical or high-severity defect was found in a complete reading. Damage was detected and reported whenever a comparison was made. The medium findings need specific circumstances, and each can be avoided by the user. Two weaknesses found in 1.13.0 were reduced in 1.14.0: leftover environment variables can no longer silently redirect a deletion to another version, and the self-move guard recognises more cases.
-
-*Does it matter that AI wrote it?* The code was judged by what it does, not by who wrote it. AI-written code can contain mistakes, as can any code, and an AI reviewer can overlook them. This assessment lowers the uncertainty; it does not remove it. Keep a backup or enable S3 versioning for data that cannot be replaced, as with any tool that can overwrite or delete.
+**Does it matter that AI wrote it?** The program was judged by what it does. AI-written code can contain mistakes, as can code written by people, and an AI reviewer can miss them. This assessment reduces the uncertainty but does not remove it. For data that cannot be replaced, keep a separate backup or enable versioning in S3.
 
 </details>
 
